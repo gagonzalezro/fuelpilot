@@ -1,0 +1,10 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+// @ts-expect-error browser module is deliberately dependency-free JavaScript
+import {validSettings,isFresh,evaluate,ranking,shortlist,mapsURL} from '../domain.js';
+const settings=validSettings({litres:50,consumption:10});
+test('accounts for cents to dollars and extra journey cost',()=>{const c=evaluate({priceCents:200},{distance:10000,duration:600},settings);assert.equal(c.fill,100);assert.equal(c.travel,2);assert.equal(c.total,102);});
+test('a distant cheap station can cost more overall',()=>{const a={id:'a',priceCents:200},b={id:'b',priceCents:199};const ranked=ranking([a,b],{a:{distance:1000,duration:60},b:{distance:20000,duration:1200}},settings);assert.equal(ranked[0].station.id,'a');});
+test('route mode counts only additional distance, filters maximum detour',()=>{const s={id:'a',priceCents:200};const ranks=ranking([s],{a:{distance:25000,duration:900}},settings,'route',{distance:20000,duration:600});assert.equal(ranks[0].cost.travel,1);assert.equal(ranks[0].cost.minutes,5);assert.equal(ranking([s],{a:{distance:40000,duration:1500}},settings,'route',{distance:20000,duration:600}).length,0);});
+test('missing route and expired prices never imply savings',()=>{assert.equal(evaluate({priceCents:200},null,settings),null);assert.equal(ranking([{id:'a',priceCents:200}],{},settings).length,0);assert.equal(isFresh({fetchedAt:new Date(0).toISOString()},16*60000),false);assert.equal(isFresh({fetchedAt:new Date(1000).toISOString(),stale:true},1000),false);});
+test('excludes member-only stations unless opted in',()=>{const s=[{id:'1',membersOnly:true,priceCents:100,distanceKm:1},{id:'2',membersOnly:false,priceCents:200,distanceKm:2}];assert.deepEqual(shortlist(s,settings).map((x:{id:string})=>x.id),['2']);});
+test('Apple Maps receives the selected coordinates, not a fixed destination',()=>{const u=new URL(mapsURL({latitude:-35.3,longitude:149.2,name:'A & B'}));assert.equal(u.searchParams.get('daddr'),'-35.3,149.2');assert.equal(u.searchParams.get('q'),'A & B');});

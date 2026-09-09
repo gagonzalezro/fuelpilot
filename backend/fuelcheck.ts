@@ -1,0 +1,125 @@
+import { z } from 'zod';
+
+export const fuelSchema = z.enum(['U91', 'P95', 'P98', 'DL', 'PDL', 'E10']);
+export const searchSchema = z.object({
+  lat: z.coerce.number().min(-44).max(-10), lon: z.coerce.number().min(112).max(154),
+  radius: z.coerce.number().min(1).max(50).default(10), fuel: fuelSchema.default('U91'),
+});
+export type Search = z.infer<typeof searchSchema>;
+export type Env = { FUELCHECK_API_KEY?: string; FUELCHECK_API_SECRET?: string; FUELCHECK_PUBLIC_TRIAL?: string };
+export class ServiceError extends Error {
+  status: number;
+  constructor(message: string, status = 503) { super(message); this.status = status; }
+}
+const stationSchema = z.object({code: z.union([z.string(), z.number()]), name: z.string().min(1), brand: z.string().default(''), address: z.string().min(1), location: z.object({latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180)})});
+const priceSchema = z.object({stationcode: z.union([z.string(), z.number()]), fueltype: z.string(), price: z.number().positive().max(1000), priceunit: z.string().optional(), lastupdated: z.string().min(1)});
+const responseSchema = z.object({stations: z.array(z.unknown()), prices: z.array(z.unknown())});
+export type Station = {id: string; name: string; brand: string; address: string; latitude: number; longitude: number; priceCents: number; fuel: string; reportedAt: string; membersOnly: boolean; distanceKm: number};
+export type Snapshot = {stations: Station[]; fetchedAt: string; source: string; accessMode: string; stale: boolean; warning: string | null; radiusKm: number; total: number};
+
+export function distanceKm(a: number, b: number, c: number, d: number) {
+  const rad = Math.PI / 180; const h = Math.sin((c-a)*rad/2)**2 + Math.cos(a*rad)*Math.cos(c*rad)*Math.sin((d-b)*rad/2)**2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1-h)));
+}
+function reportedOrder(value: string) {
+  const match=value.match(/^(\d{2})\/(\d{2})\/(\d{4})(.*)$/);
+  return match ? match[3]+'-'+match[2]+'-'+match[1]+match[4] : value;
+}
+export function normalize(raw: unknown, query: Search): {stations: Station[]; rejected: number} {
+  const payload = responseSchema.parse(raw);
+  const prices = new Map<string, z.infer<typeof priceSchema>>();
+  let rejected = 0;
+  for (const row of payload.prices) {
+    const parsed = priceSchema.safeParse(row);
+    if (!parsed.success) { rejected++; continue; }
+    const p = parsed.data;
+    if (p.fueltype !== query.fuel || (p.priceunit && p.priceunit !== 'litre')) continue;
+    const old = prices.get(String(p.stationcode));
+    if (!old || reportedOrder(p.lastupdated) > reportedOrder(old.lastupdated)) prices.set(String(p.stationcode), p);
+  }
+  const seen = new Set<string>(); const stations: Station[] = [];
+  for (const row of payload.stations) {
+    const parsed = stationSchema.safeParse(row);
+    if (!parsed.success) { rejected++; continue; }
+    const s = parsed.data; const p = prices.get(String(s.code));
+    if (!p || seen.has(String(s.code))) continue;
+    seen.add(String(s.code));
+    const distance = distanceKm(query.lat, query.lon, s.location.latitude, s.location.longitude);
+    if (distance > query.radius) continue;
+    stations.push({id: String(s.code), name:s.name,brand:s.brand,address:s.address,latitude:s.location.latitude,longitude:s.location.longitude,priceCents:p.price,fuel:query.fuel,reportedAt:p.lastupdated,membersOnly:/costco|members?\s*only/i.test(s.name+' '+s.brand),distanceKm:distance});
+  }
+  return {stations:stations.sort((a,b)=>a.priceCents-b.priceCents || a.distanceKm-b.distanceKm), rejected};
+}
+
+// A single statewide snapshot serves every fuel and location. GPS coordinates never go to FuelCheck.
+// Cached retrieval time is retained on failure; stale data must not drive recommendations.
+export function createFuelService(env: Env, fetcher: typeof fetch = fetch, now = Date.now) {
+  let credentials: {key:string; secret:string} | undefined;
+  let token: {value:string; expires:number} | undefined;
+  let snapshot: {raw:unknown; time:number} | undefined;
+  let pending: Promise<void> | undefined;
+  let retryAfter = 0;
+  const calls: number[] = [];
+  const trial = !(env.FUELCHECK_API_KEY && env.FUELCHECK_API_SECRET);
+  async function upstream(url: string, options: RequestInit = {}) {
+    const t = now(); while (calls.length && calls[0] <= t-60000) calls.shift();
+    if (calls.length >= 4) throw new ServiceError('Límite temporal de FuelCheck. Vuelve a intentar en un minuto.', 429);
+    calls.push(t);
+    const r = await fetcher(url, {...options, signal: AbortSignal.timeout(18000)});
+    if (!r.ok) throw new ServiceError(r.status === 429 ? 'FuelCheck alcanzó su límite temporal. Intenta en un minuto.' : 'FuelCheck no está disponible ahora.', r.status === 429 ? 429 : 503);
+    return r;
+  }
+  async function getCredentials() {
+    if (credentials) return credentials;
+    if (!trial) return credentials = {key:env.FUELCHECK_API_KEY!, secret:env.FUELCHECK_API_SECRET!};
+    if (env.FUELCHECK_PUBLIC_TRIAL !== 'true') throw new ServiceError('Falta configurar el acceso a FuelCheck.');
+    // Explicit public trial offered by API NSW, not credentials extracted from a private application.
+    const html = await (await fetcher('https://api.nsw.gov.au/Product/Index/22', {signal:AbortSignal.timeout(15000)})).text();
+    const basic = html.match(/Basic ([A-Za-z0-9+/=]+)/)?.[1];
+    if (!basic) throw new ServiceError('El acceso de prueba cambió. Configura una cuenta propia de API NSW.');
+    const [key,secret] = atob(basic).split(':');
+    if (!key || !secret) throw new ServiceError('Acceso de prueba no disponible.');
+    return credentials = {key,secret};
+  }
+  async function refresh() {
+    const c = await getCredentials();
+    if (!token || token.expires <= now()) {
+      const response = await upstream('https://api.onegov.nsw.gov.au/oauth/client_credential/accesstoken?grant_type=client_credentials', {headers:{Authorization:`Basic ${btoa(c.key+':'+c.secret)}`, 'Content-Type':'application/json'}});
+      const t = z.object({access_token:z.string().min(1),expires_in:z.coerce.number().positive()}).parse(await response.json());
+      token = {value:t.access_token, expires:now()+Math.max(0,t.expires_in-60)*1000};
+    }
+    const d = new Date(now());
+    const stamp = `${String(d.getUTCDate()).padStart(2,'0')}/${String(d.getUTCMonth()+1).padStart(2,'0')}/${d.getUTCFullYear()} ${d.toISOString().slice(11,19)}`;
+    try {
+      const response = await upstream('https://api.onegov.nsw.gov.au/FuelPriceCheck/v1/fuel/prices', {headers:{Authorization:`Bearer ${token.value}`,apikey:c.key,transactionid:crypto.randomUUID(),requesttimestamp:stamp,'Content-Type':'application/json'}});
+      const raw = responseSchema.parse(await response.json());
+      if (!raw.stations.length || !raw.prices.length) throw new ServiceError('FuelCheck respondió sin datos.');
+      snapshot={raw,time:now()}; retryAfter=0;
+    } catch (error) { token=undefined; throw error; }
+  }
+  return {
+    async search(query: Search): Promise<Snapshot> {
+      let warning: string | null = null;
+      if (!snapshot || now()-snapshot.time >= 15*60000) {
+        if (now() < retryAfter) {
+          if (!snapshot) throw new ServiceError('FuelCheck no está disponible. Intenta en un minuto.');
+          warning='No se pudieron actualizar los precios.';
+        } else {
+          try {
+            pending ??= refresh().finally(()=>{pending=undefined;});
+            await pending;
+          } catch(error) {
+            retryAfter=now()+60000;
+            if (!snapshot) throw error;
+            warning='No se pudieron actualizar los precios.';
+          }
+        }
+      }
+      if (!snapshot) throw new ServiceError('Sin precios disponibles.');
+      const stale=now()-snapshot.time >= 15*60000;
+      const normalized=normalize(snapshot.raw,query);
+      if (normalized.rejected) warning=[warning,'Se omitieron registros inválidos del proveedor.'].filter(Boolean).join(' ');
+      return {stations:normalized.stations.slice(0,100),total:normalized.stations.length,fetchedAt:new Date(snapshot.time).toISOString(),source:'FuelCheck NSW / ACT',accessMode:trial?'public-trial':'subscribed',stale,warning,radiusKm:query.radius};
+    },
+  };
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101719"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="Compara precios reales de combustible en NSW y ACT y navega con Apple Maps.">
+<title>FuelPilot · Tu próxima parada</title>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,750&family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/leaflet/leaflet.css"><link rel="stylesheet" href="/styles.css">
+<script src="/leaflet/leaflet.js" defer></script><script src="/app.js" type="module"></script>
+</head>
+<body>
+<div class="app-shell">
+<header class="topbar"><a class="brand" href="#search" aria-label="FuelPilot inicio"><span class="brand-mark" aria-hidden="true">▰</span>fuel<span>pilot</span></a><button id="refresh" class="icon-button" aria-label="Actualizar precios">↻</button></header>
+<main>
+<section id="search-panel" class="panel">
+<div class="eyebrow" id="location-status">ZONA SELECCIONADA · CANBERRA</div>
+<h1>Tu próxima<br><em>buena parada.</em></h1>
+<div class="location-actions"><button id="locate" class="secondary">⌖ Usar mi ubicación</button><button id="choose-origin" class="text-button">Elegir zona en mapa</button></div>
+<p id="status" role="status" class="status">Conectando con FuelCheck…</p>
+<div class="fuel-tabs" role="group" aria-label="Tipo de combustible"></div>
+<div class="mode-tabs" role="group" aria-label="Tipo de búsqueda"><button data-mode="nearby" aria-pressed="true">Cerca de mí</button><button data-mode="route" aria-pressed="false">En mi ruta</button></div>
+<div id="route-controls" hidden><p id="destination-label">Elige tu destino en el mapa para comparar el desvío.</p><button id="choose-destination" class="secondary">Elegir destino en mapa ↗</button></div>
+<div id="recommendation" aria-live="polite"></div>
+<section class="map-section" aria-label="Mapa de estaciones"><div class="section-title"><h2>En tu zona</h2><span id="station-count"></span></div><p id="map-hint" hidden></p><div id="map" aria-label="Mapa interactivo de estaciones"></div><small>Mapa y rutas: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · <a href="https://www.openstreetmap.org/fixthemap">Corregir mapa</a> · OSRM. Tiempos sin tráfico.</small></section>
+<div class="section-title"><h2>Compara estaciones</h2><select id="sort" aria-label="Ordenar estaciones"><option value="price">Menor precio</option><option value="distance">Más cerca</option></select></div>
+<div id="stations"></div>
+</section>
+<section id="saved-panel" class="panel" hidden><div class="eyebrow">TUS PARADAS</div><h1>Guardadas.</h1><p class="muted">Se guardan en este dispositivo. Consulta de nuevo para actualizar sus precios.</p><div id="saved-list"></div></section>
+<section id="profile-panel" class="panel" hidden><div class="eyebrow">A TU MEDIDA</div><h1>Tu vehículo.</h1>
+<form id="settings"><label>Litros que vas a cargar<input name="litres" type="number" min="1" max="200" step="1" required></label><label>Consumo medio · L/100 km<input name="consumption" type="number" min="1" max="40" step="0.1" required></label><label>Radio de búsqueda · km<input name="radius" type="number" min="1" max="50" step="1" required></label><label>Desvío máximo · minutos<input name="maxDetour" type="number" min="1" max="60" step="1" required></label><label class="check"><input name="costco" type="checkbox"> Tengo membresía de Costco</label><button class="primary" type="submit">Guardar preferencias</button></form>
+<details><summary>Cómo calculamos el ahorro</summary><p>Comparamos el coste de la carga más el combustible del desplazamiento. Cerca de mí calcula una visita de ida y vuelta al punto de salida. En mi ruta usa los kilómetros adicionales respecto a ir directo al destino. El ahorro compara con la opción con menos desplazamiento entre las estaciones evaluadas.</p><p>Evaluamos hasta seis opciones: tres de menor precio y tres más cercanas. No incluye tu tiempo, peajes, descuentos ni tráfico. Comprueba el precio en el surtidor.</p></details>
+<details><summary>Datos y privacidad</summary><p>Precios: <a href="https://www.fuelcheck.nsw.gov.au/app">FuelCheck NSW/ACT</a>. Acceso de prueba oficial, sujeto a disponibilidad. Las preferencias y guardadas se quedan en este dispositivo. No guardamos historial de trayectos. La consulta de precios envía tu zona al servicio FuelPilot; las rutas envían las coordenadas a OSRM y las teselas del mapa se descargan de OpenStreetMap.</p><p>Esta web abre Apple Maps. No añade un icono propio a CarPlay.</p></details>
+<div class="install-note"><strong>En tu iPhone</strong><p>Abre esta dirección en Safari → Compartir → Añadir a pantalla de inicio.</p></div>
+</section>
+<footer><a href="https://www.fuelcheck.nsw.gov.au/app">Fuente: FuelCheck NSW / ACT ↗</a><p id="source-time"></p><p>Elige tu parada antes de conducir.</p></footer>
+</main>
+<nav class="bottom-nav" aria-label="Navegación principal"><button data-tab="search" aria-current="page"><span>⌕</span>Buscar</button><button data-tab="route"><span>↗</span>Mi ruta</button><button data-tab="saved"><span>♡</span>Guardadas</button><button data-tab="profile"><span>⚙</span>Vehículo</button></nav>
+<div id="toast" role="status" hidden></div>
+</div>
+</body></html>

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101719" />
+    <meta name="description" content="FuelPilot encuentra el combustible que realmente te conviene." />
+    <title>FuelPilot · Ahorra en tu próxima parada</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,750&family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <div class="ambient ambient-one" aria-hidden="true"></div>
+      <div class="ambient ambient-two" aria-hidden="true"></div>
+
+      <header class="topbar">
+        <a class="brand" href="#top" aria-label="FuelPilot inicio">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>fuel<span class="brand-accent">pilot</span></span>
+        </a>
+        <button class="profile-button" type="button" aria-label="Abrir perfil">
+          <span class="profile-avatar">GG</span>
+          <span class="status-dot" aria-hidden="true"></span>
+        </button>
+      </header>
+
+      <main id="top">
+        <section class="intro-section" aria-labelledby="page-title">
+          <div class="eyebrow"><span class="pulse-dot"></span> Ubicación actualizada</div>
+          <h1 id="page-title">Que el precio<br /><em>no decida por ti.</em></h1>
+          <p class="intro-copy">Encuentra una estación que valga la pena, no solo la más barata.</p>
+          <button class="location-pill" type="button" id="locationButton">
+            <span class="icon-pin" aria-hidden="true">⌖</span>
+            <span><strong>Canberra Civic</strong><small>ACT · radio de 10 km</small></span>
+            <span class="chevron" aria-hidden="true">⌄</span>
+          </button>
+        </section>
+
+        <section class="search-card" aria-label="Buscar combustible">
+          <div class="search-card-top">
+            <div>
+              <span class="section-kicker">¿Qué necesitas?</span>
+              <span class="search-question">Te llevo a la mejor opción.</span>
+            </div>
+            <button class="voice-button" type="button" id="voiceButton" aria-label="Buscar por voz" aria-pressed="false">
+              <span class="voice-ring"></span>
+              <span class="mic-icon" aria-hidden="true">⌕</span>
+            </button>
+          </div>
+
+          <div class="fuel-tabs" role="tablist" aria-label="Tipo de combustible">
+            <button class="fuel-tab is-active" type="button" role="tab" aria-selected="true" data-fuel="U91">U91</button>
+            <button class="fuel-tab" type="button" role="tab" aria-selected="false" data-fuel="U95">U95</button>
+            <button class="fuel-tab" type="button" role="tab" aria-selected="false" data-fuel="U98">U98</button>
+            <button class="fuel-tab" type="button" role="tab" aria-selected="false" data-fuel="Diesel">Diesel</button>
+          </div>
+
+          <div class="search-mode" role="group" aria-label="Alcance de búsqueda">
+            <button class="mode-button is-active" type="button" data-mode="nearby"><span aria-hidden="true">◉</span> Cerca de mí</button>
+            <button class="mode-button" type="button" data-mode="route"><span aria-hidden="true">↗</span> En mi ruta</button>
+          </div>
+        </section>
+
+        <section class="recommendation-section" aria-labelledby="recommendation-title">
+          <div class="section-heading">
+            <div>
+              <span class="section-kicker">Nuestra recomendación</span>
+              <h2 id="recommendation-title">La mejor decisión</h2>
+            </div>
+            <span class="freshness"><span class="freshness-dot"></span> Hace 8 min</span>
+          </div>
+
+          <article class="recommendation-card" id="recommendationCard">
+            <div class="recommendation-glow" aria-hidden="true"></div>
+            <div class="recommendation-header">
+              <div class="station-logo logo-caltex" aria-hidden="true">C</div>
+              <div class="station-name"><span class="recommendation-label">MEJOR EQUILIBRIO</span><h3>Caltex Barton</h3><span>2.4 km · 4 min en coche</span></div>
+              <button class="save-button" type="button" aria-label="Guardar Caltex Barton" aria-pressed="false">♡</button>
+            </div>
+            <div class="recommendation-metrics">
+              <div class="price-block"><span class="price-value" id="heroPrice">1.839</span><span class="price-unit">/L</span><span class="price-change">−6.2¢ vs. promedio</span></div>
+              <div class="saving-block"><span>AHORRO ESTIMADO</span><strong id="heroSaving">$3.10</strong><small>por 50 litros</small></div>
+            </div>
+            <div class="recommendation-footer">
+              <span class="detour"><span class="detour-icon" aria-hidden="true">↗</span> Solo 2 min de desvío</span>
+              <button class="primary-button navigate-button" type="button"><span>Navegar</span><span aria-hidden="true">↗</span></button>
+            </div>
+          </article>
+
+          <button class="details-toggle" type="button" id="detailsButton" aria-expanded="false">
+            <span>¿Por qué esta estación?</span><span class="details-plus" aria-hidden="true">+</span>
+          </button>
+          <div class="details-panel" id="detailsPanel" hidden>
+            <div class="detail-row"><span>Precio real</span><strong>Mejor que 14 estaciones cercanas</strong></div>
+            <div class="detail-row"><span>Desvío añadido</span><strong>2 minutos</strong></div>
+            <div class="detail-row"><span>Dato verificado</span><strong>Fuente oficial · hace 8 min</strong></div>
+          </div>
+        </section>
+
+        <section class="map-section" aria-labelledby="map-title">
+          <div class="section-heading map-heading">
+            <div><span class="section-kicker">Explora la zona</span><h2 id="map-title">Precios a tu alrededor</h2></div>
+            <button class="map-list-button" type="button" id="mapListButton">Ver lista <span aria-hidden="true">→</span></button>
+          </div>
+          <div class="map-card" role="img" aria-label="Mapa de estaciones cercanas en Canberra">
+            <div class="map-grid" aria-hidden="true"></div>
+            <svg class="map-roads" viewBox="0 0 390 236" fill="none" aria-hidden="true">
+              <path d="M-20 185C58 166 80 108 130 106C179 103 190 147 240 139C292 131 300 65 413 58" stroke="#d4ded7" stroke-width="22" stroke-linecap="round" />
+              <path d="M12 27C73 54 92 77 136 74C178 71 206 28 251 26C303 24 337 64 408 113" stroke="#e7efea" stroke-width="12" stroke-linecap="round" />
+              <path d="M-10 202C67 187 105 162 150 163C195 163 208 193 259 193C317 193 347 164 408 153" stroke="#b5c8be" stroke-width="2" stroke-dasharray="5 7" />
+              <path d="M48 -12C48 45 105 82 114 127C125 181 94 206 88 253" stroke="#c8d8cf" stroke-width="2" stroke-dasharray="7 6" />
+              <path d="M274 -5C256 56 269 91 294 122C326 160 324 196 313 248" stroke="#c8d8cf" stroke-width="2" stroke-dasharray="7 6" />
+            </svg>
+            <span class="map-label label-civic">CIVIC</span><span class="map-label label-barton">BARTON</span><span class="map-label label-yarralumla">YARRALUMLA</span>
+            <button class="map-pin user-pin" type="button" aria-label="Tu ubicación"><span>●</span></button>
+            <button class="map-pin station-pin pin-one" type="button" aria-label="Caltex Barton, 1.839 dólares por litro"><span>$1.839</span></button>
+            <button class="map-pin station-pin pin-two" type="button" aria-label="Ampol Fyshwick, 1.879 dólares por litro"><span>$1.879</span></button>
+            <button class="map-pin station-pin pin-three" type="button" aria-label="United Phillip, 1.899 dólares por litro"><span>$1.899</span></button>
+            <div class="map-legend"><span class="legend-dot best"></span> mejor precio <span class="legend-dot other"></span> otras estaciones</div>
+          </div>
+        </section>
+
+        <section class="nearby-section" aria-labelledby="nearby-title">
+          <div class="section-heading"><div><span class="section-kicker">También cerca</span><h2 id="nearby-title">Otras opciones</h2></div><span class="result-count">14 estaciones</span></div>
+          <div class="station-list" id="stationList">
+            <button class="station-row" type="button" data-station="Ampol Fyshwick" data-price="1.879">
+              <span class="station-logo logo-ampol">A</span><span class="station-row-info"><strong>Ampol Fyshwick</strong><small>4.8 km · 7 min <i>·</i> hace 12 min</small></span><span class="station-row-price">1.879<span>/L</span></span><span class="row-arrow" aria-hidden="true">→</span>
+            </button>
+            <button class="station-row" type="button" data-station="United Phillip" data-price="1.899">
+              <span class="station-logo logo-united">U</span><span class="station-row-info"><strong>United Phillip</strong><small>5.2 km · 8 min <i>·</i> hace 6 min</small></span><span class="station-row-price">1.899<span>/L</span></span><span class="row-arrow" aria-hidden="true">→</span>
+            </button>
+            <button class="station-row" type="button" data-station="7-Eleven Kingston" data-price="1.929">
+              <span class="station-logo logo-seven">7</span><span class="station-row-info"><strong>7-Eleven Kingston</strong><small>6.1 km · 9 min <i>·</i> hace 21 min</small></span><span class="station-row-price">1.929<span>/L</span></span><span class="row-arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+        </section>
+
+        <div class="demo-note"><span aria-hidden="true">✦</span> Prototipo UX · Precios de demostración en Canberra</div>
+      </main>
+
+      <nav class="bottom-nav" aria-label="Navegación principal">
+        <button class="nav-item is-active" type="button" data-nav="search"><span class="nav-icon">⌕</span><span>Buscar</span></button>
+        <button class="nav-item" type="button" data-nav="route"><span class="nav-icon">↗</span><span>Mi ruta</span></button>
+        <button class="nav-item" type="button" data-nav="saved"><span class="nav-icon">♡</span><span>Guardadas</span></button>
+        <button class="nav-item" type="button" data-nav="profile"><span class="nav-icon">◎</span><span>Perfil</span></button>
+      </nav>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </div>
+    <script src="app.js"></script>
+  </body>
+</html>

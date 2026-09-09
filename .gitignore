@@ -1,0 +1,13 @@
+node_modules/
+public/
+.env
+.env.*
+!.env.example
+.vercel/
+.build/
+FuelPilotIOS/build/
+**/xcuserdata/
+.DS_Store
+dist/
+
+**/.derivedData/
