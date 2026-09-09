@@ -21,3 +21,14 @@
 - Inicio de sesión nativo para el sitio privado pendiente de verificación; la web es la vía directa desde Safari.
 
 El objetivo completo incluye uso real desde el teléfono/coche. Compilación, tests y consultas HTTP por sí solos no acreditan ese último paso.
+
+## Continuación nativa 0.2.1
+
+- Preferencias editadas como borrador: no mezclan litros/consumo nuevos con resultados anteriores. El guardado aplica la configuración y recalcula conjuntamente.
+- Precios caducados se invalidan al volver a primer plano y durante la sesión. Prueba de límite de 15 minutos añadida (4 pruebas Swift aprobadas).
+- GPS descarta ubicaciones si el permiso fue revocado y deja de indicar espera cuando hay un error.
+- Versión/build y esquema compartido de Xcode añadidos, junto con el icono nativo.
+- Bloqueo de entorno verificado: Xcode tiene SDK 26.5, pero solo runtime iOS 27. `actool` rechaza esa combinación. La compilación completa de estos recursos está pendiente del runtime compatible.
+- Descarga oficial iniciada con `xcodebuild -downloadPlatform iOS -buildVersion 26.5 -architectureVariant arm64` (8,52 GB). No confundir descarga en curso con instalación completada.
+- iPhone físico continúa unavailable y hay 0 identidades de firma válidas.
+- Los cambios de código 0.2.1 compilan en simulador al excluir temporalmente `Assets.xcassets` por línea de comandos. Esta comprobación no valida el empaquetado completo del icono; no se cambió el proyecto para omitirlo.

@@ -39,7 +39,7 @@ struct FuelSnapshot: Codable {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f.date(from: fetchedAt) ?? ISO8601DateFormatter().date(from: fetchedAt)
     }
-    var isFresh: Bool { guard !stale, let d = retrievalDate else { return false }; return (-60..<900).contains(Date().timeIntervalSince(d)) }
+    var isFresh: Bool { guard !stale, let d = retrievalDate else { return false }; return FuelFreshness.isUsable(retrievedAt: d, now: Date()) }
 }
 struct VehiclePreferences: Codable {
     var fuel: FuelType = .u91
@@ -65,7 +65,7 @@ struct PlaceResult: Identifiable {
 @MainActor
 final class FuelPilotStore: ObservableObject {
     static let shared = FuelPilotStore()
-    @Published var preferences: VehiclePreferences
+    @Published private(set) var preferences: VehiclePreferences
     @Published private(set) var saved: [FuelStation]
     @Published private(set) var snapshot: FuelSnapshot?
     @Published private(set) var loading = false
@@ -107,11 +107,28 @@ final class FuelPilotStore: ObservableObject {
         guard u.scheme == "https" || (u.scheme == "http" && local) else { return nil }
         return u
     }
-    func savePreferences() {
-        guard preferences.isValid, baseURL != nil else { message = "Revisa los valores y la dirección HTTPS del servicio."; return }
+    func selectFuel(_ fuel: FuelType) {
+        var candidate = preferences
+        candidate.fuel = fuel
+        savePreferences(candidate)
+    }
+    @discardableResult
+    func savePreferences(_ candidate: VehiclePreferences? = nil) -> Bool {
+        let proposed = candidate ?? preferences
+        guard proposed.isValid, baseURL != nil else { message = "Revisa los valores y la dirección HTTPS del servicio."; return false }
+        preferences = proposed
         defaults.set(try? JSONEncoder().encode(preferences), forKey: "vehicle.v2")
         defaults.set(serverURL, forKey: "server.v2")
         refresh()
+        return true
+    }
+    func expireRecommendations() {
+        guard snapshot != nil, !fresh, snapshot?.stale == false else { return }
+        snapshot?.stale = true
+        routeTask?.cancel()
+        trips = [:]
+        calculating = false
+        routeMessage = "Precios sin actualizar. Pulsa actualizar para volver a comparar."
     }
     func toggleSaved(_ station: FuelStation) {
         if saved.contains(where: { $0.id == station.id }) { saved.removeAll { $0.id == station.id } } else { saved.append(station) }

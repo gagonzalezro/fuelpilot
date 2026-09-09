@@ -10,3 +10,9 @@ struct FuelCost: Equatable {
         return FuelCost(fill: priceCents / 100 * litres, travel: metres / 1000 * consumption / 100 * priceCents / 100)
     }
 }
+
+enum FuelFreshness {
+    static func isUsable(retrievedAt: Date, now: Date) -> Bool {
+        (-60..<900).contains(now.timeIntervalSince(retrievedAt))
+    }
+}

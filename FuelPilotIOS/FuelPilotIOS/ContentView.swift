@@ -8,9 +8,9 @@ struct ContentView: View {
     @State private var position: MapCameraPosition = .region(.init(center: .init(latitude: -35.2809, longitude: 149.13), latitudinalMeters: 20000, longitudinalMeters: 20000))
     @State private var placePurpose: PlacePurpose?
     @State private var waitingForGPS = false
+    @State private var vehicleDraft = VehiclePreferences()
     @Environment(\.scenePhase) private var scenePhase
     private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
-    @State private var now = Date()
     var body: some View {
         TabView(selection: $store.tab) {
             search.tag(AppTab.search).tabItem { Label("Buscar", systemImage: "fuelpump") }
@@ -20,7 +20,6 @@ struct ContentView: View {
         }
         .tint(Color.fuelMint)
         .onAppear { if store.snapshot == nil && !store.loading { store.refresh() } }
-        .onChange(of: store.preferences.fuel) { _, _ in store.savePreferences() }
         .onChange(of: store.mode) { _, _ in store.refresh() }
         .onChange(of: location.location) { _, value in
             guard waitingForGPS, let value else { return }; waitingForGPS = false
@@ -28,7 +27,14 @@ struct ContentView: View {
             position = .region(.init(center: value.coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000))
         }
         .onChange(of: location.authorizationStatus) { _, status in if status == .denied || status == .restricted { waitingForGPS = false } }
-        .onReceive(timer) { now = $0 }
+        .onChange(of: location.lastError?.localizedDescription) { _, error in if error != nil { waitingForGPS = false } }
+        .onReceive(timer) { _ in store.expireRecommendations() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { store.expireRecommendations() }
+        }
+        .onChange(of: store.tab) { _, tab in
+            if tab == .profile { vehicleDraft = store.preferences }
+        }
         .sheet(item: $placePurpose) { purpose in
             PlaceSearchSheet(store: store, title: purpose == .origin ? "Buscar zona" : "Buscar destino") { item in
                 if purpose == .origin { store.setOrigin(item.placemark.coordinate, name: item.name ?? "Zona seleccionada"); position = .region(.init(center: item.placemark.coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000)) }
@@ -47,11 +53,11 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack { (Text("fuel") + Text("pilot").foregroundColor(Color.fuelCoral)).font(.system(size: 26, weight: .heavy, design: .rounded)); Spacer(); Button { store.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }.disabled(store.loading).accessibilityLabel("Actualizar precios") }
                     Text("Tu próxima\nbuena parada.").font(.system(size: 40, weight: .bold, design: .rounded)).tracking(-1.5)
-                    HStack { Button { waitingForGPS = true; location.requestPermission(); if let value = location.location, abs(value.timestamp.timeIntervalSinceNow) < 60 { waitingForGPS = false; store.setOrigin(value.coordinate, name: "Ubicación actual · GPS"); position = .region(.init(center: value.coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000)) } } label: { Label("Usar GPS", systemImage: "location") }.buttonStyle(.bordered); Button("Buscar zona") { placePurpose = .origin } }
+                    HStack { Button { waitingForGPS = location.authorizationStatus != .denied && location.authorizationStatus != .restricted; location.requestPermission(); if let value = location.usableLocation { waitingForGPS = false; store.setOrigin(value.coordinate, name: "Ubicación actual · GPS"); position = .region(.init(center: value.coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000)) } } label: { Label("Usar GPS", systemImage: "location") }.buttonStyle(.bordered); Button("Buscar zona") { placePurpose = .origin } }
                     Text(waitingForGPS ? "Obteniendo ubicación…" : store.originName).font(.caption).foregroundStyle(Color.fuelMuted)
                     if location.authorizationStatus == .denied || location.authorizationStatus == .restricted { Text("Ubicación no autorizada. Actívala en Ajustes o busca una zona.").font(.caption).foregroundStyle(Color.fuelCoral) }
                     if location.lastError != nil { Text("GPS no disponible. Puedes buscar una zona manualmente.").font(.caption).foregroundStyle(Color.fuelCoral) }
-                    Picker("Combustible", selection: $store.preferences.fuel) { ForEach(FuelType.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
+                    Picker("Combustible", selection: Binding(get: { store.preferences.fuel }, set: { store.selectFuel($0) })) { ForEach(FuelType.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
                     Picker("Búsqueda", selection: $store.mode) { ForEach(SearchMode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                     if store.mode == .route { Button { placePurpose = .destination } label: { Label(store.destination?.name ?? "Añadir destino", systemImage: "mappin.and.ellipse") }; Text("Estaciones a hasta 50 km de la salida · máximo \(Int(store.preferences.maxDetour)) min de desvío.").font(.caption).foregroundStyle(Color.fuelMuted) }
                     HStack(alignment: .top) { if store.loading { ProgressView() }; Text(store.message).font(.caption).foregroundStyle(Color.fuelMuted) }
@@ -130,16 +136,19 @@ struct ContentView: View {
         NavigationStack {
             Form {
                 Section("Tu vehículo") {
-                    Stepper("Carga: \(Int(store.preferences.litres)) L", value: $store.preferences.litres, in: 1...200)
-                    Stepper("Consumo: \(String(format: "%.1f", store.preferences.consumption)) L/100 km", value: $store.preferences.consumption, in: 1...40, step: 0.1)
-                    Stepper("Radio: \(Int(store.preferences.radius)) km", value: $store.preferences.radius, in: 1...50)
-                    Stepper("Desvío: hasta \(Int(store.preferences.maxDetour)) min", value: $store.preferences.maxDetour, in: 1...60)
-                    Toggle("Tengo membresía de Costco", isOn: $store.preferences.costco)
-                    Button("Guardar preferencias") { store.savePreferences(); store.tab = .search }
+                    Stepper("Carga: \(Int(vehicleDraft.litres)) L", value: $vehicleDraft.litres, in: 1...200)
+                    Stepper("Consumo: \(String(format: "%.1f", vehicleDraft.consumption)) L/100 km", value: $vehicleDraft.consumption, in: 1...40, step: 0.1)
+                    Stepper("Radio: \(Int(vehicleDraft.radius)) km", value: $vehicleDraft.radius, in: 1...50)
+                    Stepper("Desvío: hasta \(Int(vehicleDraft.maxDetour)) min", value: $vehicleDraft.maxDetour, in: 1...60)
+                    Toggle("Tengo membresía de Costco", isOn: $vehicleDraft.costco)
+                    Button("Guardar preferencias") {
+                        if store.savePreferences(vehicleDraft) { store.tab = .search }
+                    }
                 }
                 Section("Servicio de precios") {
                     TextField("Dirección HTTPS", text: $store.serverURL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button("Conectar") { store.savePreferences() }
+                    Text(store.message).font(.caption).foregroundStyle(.secondary)
                     Button("Iniciar sesión en mi sitio privado") { store.showSignIn = true }
                     Text("Las credenciales de FuelCheck se mantienen en el servidor. El acceso de prueba debe sustituirse por una cuenta propia para uso continuo.").font(.caption)
                 }

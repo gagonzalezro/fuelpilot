@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		ABCDEF012345678901234503 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = ABCDEF012345678901234504; };
 		ABCDEF012345678901234501 /* FuelMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF012345678901234502; };
 		1C8DBADA63CC04B290A9C0F8 /* LocationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67517582C8CA2FA89DF30566 /* LocationManager.swift */; };
 		6A7BD7CDE34C260BA3D143AE /* FuelPilotIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB30D318D45EEE516A860697 /* FuelPilotIOSApp.swift */; };
@@ -18,6 +19,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		ABCDEF012345678901234504 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		ABCDEF012345678901234502 /* FuelMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelMath.swift; sourceTree = "<group>"; };
 		257B98454A22584E6C2B5DE7 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		379C40B35019D4B5073BC29E /* FuelPilotShortcuts.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FuelPilotShortcuts.swift; sourceTree = "<group>"; };
@@ -71,6 +73,7 @@
 		D8074A824E0B085DEC76F575 /* FuelPilotIOS */ = {
 			isa = PBXGroup;
 			children = (
+				ABCDEF012345678901234504 /* Assets.xcassets */,
 				ABCDEF012345678901234502 /* FuelMath.swift */,
 				CB30D318D45EEE516A860697 /* FuelPilotIOSApp.swift */,
 				FC8967246613BC8006172C96 /* FuelPilotModels.swift */,
@@ -147,6 +150,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				ABCDEF012345678901234503 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -177,6 +181,8 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
+				MARKETING_VERSION = 0.2.1;
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_ENTITLEMENTS = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FuelPilotIOS/Info.plist;
@@ -317,6 +323,8 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
+				MARKETING_VERSION = 0.2.1;
+				CURRENT_PROJECT_VERSION = 2;
 				CODE_SIGN_ENTITLEMENTS = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FuelPilotIOS/Info.plist;

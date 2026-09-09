@@ -18,6 +18,12 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
         manager.distanceFilter = 50
     }
 
+    var usableLocation: CLLocation? {
+        guard authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways,
+              let location, location.horizontalAccuracy >= 0, abs(location.timestamp.timeIntervalSinceNow) < 60 else { return nil }
+        return location
+    }
+
     func start() {
         switch authorizationStatus {
         case .notDetermined:
@@ -41,6 +47,9 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
         authorizationStatus = manager.authorizationStatus
         if authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways {
             manager.startUpdatingLocation()
+        } else if authorizationStatus == .denied || authorizationStatus == .restricted {
+            manager.stopUpdatingLocation()
+            location = nil
         }
     }
 
