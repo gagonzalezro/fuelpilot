@@ -1,13 +1,21 @@
 import { route, routeSchema } from './maps.ts';
 import { createFuelService, searchSchema, ServiceError } from './fuelcheck.ts';
 import type { Env } from './fuelcheck.ts';
-export function createAPI(env: Env) {
+import type { APIAuthorization } from './auth.ts';
+import { unavailableAuthorization } from './auth.ts';
+
+export function createAPI(env: Env, authorization: APIAuthorization = unavailableAuthorization()) {
   const service=createFuelService(env);
   return async (request: Request): Promise<Response> => {
     const url=new URL(request.url);
     const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
-    if (request.method !== 'GET') return Response.json({error:'Método no permitido.'},{status:405,headers});
     if (url.pathname === '/api/health') return Response.json({status:'ok'},{headers});
+    const bootstrap=await authorization.handleBootstrap(request);
+    if (bootstrap) return Response.json(bootstrap.body,{status:bootstrap.status,headers});
+    if (!url.pathname.startsWith('/api/')) return Response.json({error:'No encontrado.'},{status:404,headers});
+    const rejected=await authorization.authorize(request);
+    if (rejected) return Response.json({error:rejected.error},{status:rejected.status,headers});
+    if (request.method !== 'GET') return Response.json({error:'Método no permitido.'},{status:405,headers});
     if (url.pathname === '/api/route') {
       try {
         let raw:unknown; try { raw=JSON.parse(url.searchParams.get('points')??'null'); } catch { return Response.json({error:'Coordenadas inválidas.'},{status:400,headers}); }

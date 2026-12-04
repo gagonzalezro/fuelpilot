@@ -1,6 +1,7 @@
+import Combine
 import MapKit
 import SwiftUI
-import WebKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var store = FuelPilotStore.shared
@@ -9,6 +10,7 @@ struct ContentView: View {
     @State private var placePurpose: PlacePurpose?
     @State private var waitingForGPS = false
     @State private var vehicleDraft = VehiclePreferences()
+    @State private var exportHistory = false
     @Environment(\.scenePhase) private var scenePhase
     private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     var body: some View {
@@ -41,23 +43,22 @@ struct ContentView: View {
                 else { store.destination = item; if store.mode != .route { store.mode = .route } else { store.refresh() }; store.tab = .search }
             }
         }
-        .sheet(isPresented: $store.showSignIn) {
-            NavigationStack {
-                if let url = store.baseURL { ProviderWebView(url: url).navigationTitle("Tu FuelPilot privado").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { store.showSignIn = false } }; ToolbarItem(placement: .confirmationAction) { Button("Ya inicié sesión") { store.showSignIn = false; store.refresh() } } } }
-            }
-        }
+        .fileExporter(isPresented: $exportHistory, document: JournalCSVDocument(text: NavigationJournal.csv(store.navigationHistory)), contentType: .commaSeparatedText, defaultFilename: "fuelpilot-navegaciones") { _ in }
     }
     private var search: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack { (Text("fuel") + Text("pilot").foregroundColor(Color.fuelCoral)).font(.system(size: 26, weight: .heavy, design: .rounded)); Spacer(); Button { store.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }.disabled(store.loading).accessibilityLabel("Actualizar precios") }
+                    #if DEBUG
+                    Text(store.debugAuditState).font(.system(size: 1)).frame(width: 1, height: 1).opacity(0.01).accessibilityIdentifier("debug.audit-state").accessibilityHidden(false)
+                    #endif
                     Text("Tu próxima\nbuena parada.").font(.system(size: 40, weight: .bold, design: .rounded)).tracking(-1.5)
                     HStack { Button { waitingForGPS = location.authorizationStatus != .denied && location.authorizationStatus != .restricted; location.requestPermission(); if let value = location.usableLocation { waitingForGPS = false; store.setOrigin(value.coordinate, name: "Ubicación actual · GPS"); position = .region(.init(center: value.coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000)) } } label: { Label("Usar GPS", systemImage: "location") }.buttonStyle(.bordered); Button("Buscar zona") { placePurpose = .origin } }
                     Text(waitingForGPS ? "Obteniendo ubicación…" : store.originName).font(.caption).foregroundStyle(Color.fuelMuted)
                     if location.authorizationStatus == .denied || location.authorizationStatus == .restricted { Text("Ubicación no autorizada. Actívala en Ajustes o busca una zona.").font(.caption).foregroundStyle(Color.fuelCoral) }
                     if location.lastError != nil { Text("GPS no disponible. Puedes buscar una zona manualmente.").font(.caption).foregroundStyle(Color.fuelCoral) }
-                    Picker("Combustible", selection: Binding(get: { store.preferences.fuel }, set: { store.selectFuel($0) })) { ForEach(FuelType.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
+                    Picker("Combustible", selection: Binding(get: { store.preferences.fuel }, set: { store.selectFuel($0) })) { ForEach(FuelType.allCases) { Text($0.title).tag($0).accessibilityIdentifier("fuel.option.\($0.rawValue)") } }.pickerStyle(.segmented).accessibilityIdentifier("fuel.selector")
                     Picker("Búsqueda", selection: $store.mode) { ForEach(SearchMode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                     if store.mode == .route { Button { placePurpose = .destination } label: { Label(store.destination?.name ?? "Añadir destino", systemImage: "mappin.and.ellipse") }; Text("Estaciones a hasta 50 km de la salida · máximo \(Int(store.preferences.maxDetour)) min de desvío.").font(.caption).foregroundStyle(Color.fuelMuted) }
                     HStack(alignment: .top) { if store.loading { ProgressView() }; Text(store.message).font(.caption).foregroundStyle(Color.fuelMuted) }
@@ -74,19 +75,28 @@ struct ContentView: View {
     private func recommendation(_ station: FuelStation) -> some View {
         let trip = store.trips[station.id]
         let reference = store.reference
+        let referenceTrip = reference.flatMap { store.trips[$0.id] }
         let saving = (reference.flatMap { store.trips[$0.id]?.cost.total } ?? trip?.cost.total ?? 0) - (trip?.cost.total ?? 0)
         return VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 8) { Text(store.ranked.first?.id == station.id && store.fresh ? "MENOR COSTE ENTRE LAS EVALUADAS" : "ESTACIÓN SELECCIONADA").font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.fuelMint); Text(station.name).font(.title3.bold()); Text(station.address).font(.caption).foregroundStyle(Color.fuelMuted) }
+                VStack(alignment: .leading, spacing: 8) { Text(store.ranked.first?.id == station.id && store.fresh ? "MENOR COSTE ENTRE LAS EVALUADAS" : "ESTACIÓN SELECCIONADA").font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.fuelMint); Text(station.name).font(.title3.bold()).accessibilityIdentifier("station.card.name"); Text(station.address).font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.address") }
                 Spacer(); saveButton(station)
             }
             HStack(alignment: .bottom) {
-                (Text(store.fresh ? station.price : "—").font(.system(size: 40, weight: .semibold, design: .rounded)) + Text("/L").font(.caption))
+                (Text(store.fresh ? station.price : "—").font(.system(size: 40, weight: .semibold, design: .rounded)) + Text("/L").font(.caption)).accessibilityIdentifier("station.card.price")
                 Spacer()
-                VStack(alignment: .trailing) { Text("AHORRO ESTIMADO").font(.system(size: 8, design: .monospaced)); Text(store.fresh && trip != nil ? money(saving) : "—").font(.title2.bold()).foregroundStyle(Color.fuelMint); Text("para \(Int(store.preferences.litres)) litros").font(.caption2) }.foregroundStyle(Color.fuelMuted)
+                VStack(alignment: .trailing) { Text(referenceTrip != nil && saving < 0 ? "COSTE EXTRA ESTIMADO" : "AHORRO ESTIMADO").font(.system(size: 8, design: .monospaced)); Text(store.fresh && trip != nil && trip?.exceedsDetourLimit == false && referenceTrip != nil ? money(abs(saving)) : "—").font(.title2.bold()).foregroundStyle(Color.fuelMint).accessibilityIdentifier("station.card.saving"); Text("para \(Int(store.preferences.litres)) litros").font(.caption2) }.foregroundStyle(Color.fuelMuted)
             }
-            if let trip { Text("\(Int(ceil(trip.duration / 60))) min \(store.mode == .route ? "extra" : "ida y vuelta") · \(String(format: "%.1f", trip.distance / 1000)) km").font(.caption).foregroundStyle(Color.fuelMuted) }
-            HStack { if store.calculating { ProgressView() }; Text(store.routeMessage).font(.caption2).foregroundStyle(Color.fuelMuted); Spacer(); Button { store.navigate(station) } label: { Label("Navegar", systemImage: "arrow.up.right").font(.subheadline.bold()) }.buttonStyle(.borderedProminent).tint(Color.fuelCoral).foregroundStyle(Color.fuelCanvas) }
+            if let trip { Text("\(Int(ceil(trip.duration / 60))) min \(store.mode == .route ? "extra" : "ida y vuelta") · \(String(format: "%.1f", trip.distance / 1000)) km").font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.route-summary") }
+            if store.fresh, let trip, !trip.exceedsDetourLimit, let reference, let referenceTrip {
+                let difference = referenceTrip.cost.total - trip.cost.total
+                let minuteDifference = Int((trip.duration - referenceTrip.duration) / 60)
+                let costText = difference >= 0 ? "Ahorras \(money(difference))" : "Cuesta \(money(-difference)) más"
+                let timeText = minuteDifference > 0 ? "\(minuteDifference) min más" : minuteDifference < 0 ? "\(-minuteDifference) min menos" : "menos de 1 min de diferencia"
+                Text("\(costText) · \(timeText) frente a \(reference.name), la opción más rápida evaluada.")
+                    .font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.comparison")
+            }
+            HStack { if store.routeStates[station.id] == .pending { ProgressView().accessibilityLabel("Calculando ruta") }; Text(store.routeMessage(for: station)).font(.caption2).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.route-state"); Spacer(); Button { store.navigateSelected() } label: { Label("Navegar", systemImage: "arrow.up.right").font(.subheadline.bold()) }.buttonStyle(.borderedProminent).tint(Color.fuelCoral).foregroundStyle(Color.fuelCanvas).accessibilityIdentifier("station.navigate").accessibilityValue(store.debugLastMapPayload) }
             DisclosureGroup("¿Cómo se compara?") {
                 VStack(alignment: .leading, spacing: 10) {
                     if let trip, store.fresh { Text("Carga: \(money(trip.cost.fill)). Combustible del desplazamiento: \(money(trip.cost.travel)). Total: \(money(trip.cost.total))."); Text("Comparación con \(reference?.name ?? "la opción de menor desplazamiento") entre las estaciones evaluadas.") }
@@ -101,15 +111,15 @@ struct ContentView: View {
             UserAnnotation()
             Annotation(store.originName, coordinate: store.origin) { Image(systemName: "location.circle.fill").foregroundStyle(.blue).font(.title) }
             if let destination = store.destination { Marker(destination.name ?? "Destino", coordinate: destination.placemark.coordinate).tint(Color.fuelCoral) }
-            ForEach(store.stations) { station in Annotation(station.name, coordinate: station.coordinate) { Button { store.select(station) } label: { Text(store.fresh ? station.price : "—").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(Color.fuelCanvas).padding(8).background(store.selected?.id == station.id ? Color.fuelMint : Color.white).clipShape(RoundedRectangle(cornerRadius: 9)) }.accessibilityLabel("Seleccionar \(station.name)") } }
-            if let id = store.selected?.id, let trip = store.trips[id] { ForEach(Array(trip.routes.enumerated()), id: \.offset) { _, route in MapPolyline(route.polyline).stroke(Color.fuelCoral, lineWidth: 4) } }
-        }.mapControls { MapCompass(); MapUserLocationButton() }.frame(height: 270).clipShape(RoundedRectangle(cornerRadius: 20))
+            ForEach(store.stations) { station in Annotation(station.name, coordinate: station.coordinate) { Button { store.select(station) } label: { Text(store.fresh ? station.price : "—").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(Color.fuelCanvas).padding(8).background(store.selected?.id == station.id ? Color.fuelMint : Color.white).clipShape(RoundedRectangle(cornerRadius: 9)) }.accessibilityLabel("Seleccionar \(station.name)").accessibilityIdentifier("station.pin.\(station.id)").accessibilityValue(store.fresh ? station.price : "—").accessibilityAddTraits(store.selected?.id == station.id ? .isSelected : []) } }
+            if let id = store.selected?.id, let trip = store.trips[id] { ForEach(Array(trip.routes.enumerated()), id: \.offset) { _, route in MapPolyline(route).stroke(Color.fuelCoral, lineWidth: 4) } }
+        }.mapControls { MapCompass(); MapUserLocationButton() }.frame(height: 270).clipShape(RoundedRectangle(cornerRadius: 20)).accessibilityIdentifier("station.map")
     }
     private func stationRow(_ station: FuelStation, cached: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) { VStack(alignment: .leading, spacing: 5) { Text(station.name).font(.subheadline.bold()); Text(station.address).font(.caption2).foregroundStyle(Color.fuelMuted) }; Spacer(); Text(!cached && store.fresh ? station.price : "—").font(.system(.subheadline, design: .monospaced)) }
+            HStack(alignment: .top) { VStack(alignment: .leading, spacing: 5) { Text(station.name).font(.subheadline.bold()); Text(station.address).font(.caption2).foregroundStyle(Color.fuelMuted) }; Spacer(); Text(!cached && store.fresh ? station.price : "—").font(.system(.subheadline, design: .monospaced)).accessibilityIdentifier("station.row.price.\(station.id)") }
             Text(cached ? "Consulta su zona para actualizar el precio" : "\(String(format: "%.1f", station.distanceKm)) km en línea recta · \(station.membersOnly ? "Requiere membresía · " : "")último cambio: \(station.reportedAt)").font(.system(size: 10)).foregroundStyle(Color.fuelMuted)
-            HStack { Button(cached ? "Buscar en esta zona" : "Seleccionar") { if cached { store.setOrigin(station.coordinate, name: station.name); store.tab = .search } else { store.select(station) } }.font(.caption); Spacer(); saveButton(station); Button("Navegar ↗") { store.navigate(station) }.font(.caption).foregroundStyle(Color.fuelCoral) }
+            HStack { Button(cached ? "Buscar en esta zona" : "Seleccionar") { if cached { store.setOrigin(station.coordinate, name: station.name); store.tab = .search } else { store.select(station) } }.font(.caption).accessibilityIdentifier("station.select.\(station.id)").accessibilityValue(store.selected?.id == station.id && !cached ? "Seleccionada" : ""); Spacer(); saveButton(station); Button("Navegar ↗") { store.navigate(station) }.font(.caption).foregroundStyle(Color.fuelCoral).accessibilityIdentifier("station.row.navigate.\(station.id)") }
         }.padding(14).background(Color.fuelPanel).clipShape(RoundedRectangle(cornerRadius: 15)).overlay(RoundedRectangle(cornerRadius: 15).stroke(store.selected?.id == station.id ? Color.fuelMint.opacity(0.5) : Color.clear))
     }
     private func saveButton(_ station: FuelStation) -> some View {
@@ -146,15 +156,29 @@ struct ContentView: View {
                     }
                 }
                 Section("Servicio de precios") {
-                    TextField("Dirección HTTPS", text: $store.serverURL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Conectar") { store.savePreferences() }
+                    Label("Conexión segura del dispositivo", systemImage: "checkmark.shield")
                     Text(store.message).font(.caption).foregroundStyle(.secondary)
-                    Button("Iniciar sesión en mi sitio privado") { store.showSignIn = true }
-                    Text("Las credenciales de FuelCheck se mantienen en el servidor. El acceso de prueba debe sustituirse por una cuenta propia para uso continuo.").font(.caption)
+                    Text("FuelPilot valida esta instalación con Apple App Attest. No usa ChatGPT Sites ni pide una cuenta. Las credenciales de FuelCheck se mantienen solo en el servidor.").font(.caption)
+                }
+                Section("Historial automático") {
+                    Text("Se registra cada vez que abres una estación en Apple Maps. No confirma que hayas viajado o cargado combustible.").font(.caption)
+                    if let error = store.journalError { Text(error).font(.caption).foregroundStyle(.red) }
+                    if store.navigationHistory.isEmpty { Text("Aún no hay navegaciones registradas.").foregroundStyle(.secondary) }
+                    else {
+                        Button("Exportar \(store.navigationHistory.count) registros en CSV") { exportHistory = true }
+                        ForEach(store.navigationHistory.prefix(10)) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.stationName)
+                                Text(entry.recordedAt, style: .date).font(.caption).foregroundStyle(.secondary)
+                                if let saving = entry.savingAUD { Text("Diferencia estimada: \(money(saving)) · referencia: \(entry.referenceName ?? "—")").font(.caption) }
+                                else { Text("Comparación no disponible al navegar").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                    }
                 }
                 Section("Datos y privacidad") {
                     Link("Fuente: FuelCheck NSW/ACT", destination: URL(string: "https://www.fuelcheck.nsw.gov.au/app")!)
-                    Text("Preferencias y guardadas solo en este dispositivo. El servicio recibe tu zona para buscar precios. Apple Maps procesa las rutas. No guardamos historial de trayectos.").font(.caption)
+                    Text("Preferencias, guardadas e historial de navegaciones quedan en este dispositivo. El historial incluye estación y cálculos disponibles, no rastrea tu ubicación. El servicio recibe tu zona para buscar precios. Apple Maps procesa las rutas.").font(.caption)
                     Text("Confirma el precio en el surtidor y elige tu parada antes de conducir. CarPlay propio requiere aprobación de Apple.").font(.caption)
                 }
             }.navigationTitle("Tu vehículo")
@@ -164,6 +188,13 @@ struct ContentView: View {
         VStack(spacing: 8) { Link("Fuente: FuelCheck NSW / ACT ↗", destination: URL(string: "https://www.fuelcheck.nsw.gov.au/app")!); if let date = store.snapshot?.retrievalDate { Text("Consultado \(date.formatted(date: .abbreviated, time: .shortened))\(store.fresh ? "" : " · SIN ACTUALIZAR")") }; Text("Elige tu parada antes de conducir.") }.font(.caption2).foregroundStyle(Color.fuelMuted).frame(maxWidth: .infinity).padding(.vertical)
     }
     private func money(_ n: Double) -> String { n.formatted(.currency(code: "AUD")) }
+}
+private struct JournalCSVDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
+    let text: String
+    init(text: String) { self.text = text }
+    init(configuration: ReadConfiguration) throws { text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
 private enum PlacePurpose: String, Identifiable { case origin, destination; var id: String { rawValue } }
 private struct PlaceSearchSheet: View {
@@ -179,11 +210,6 @@ private struct PlaceSearchSheet: View {
         NavigationStack { List { TextField("Dirección, suburbio o lugar", text: $query).submitLabel(.search).onSubmit(search); Button("Buscar", action: search).disabled(query.trimmingCharacters(in: .whitespaces).count < 3 || loading); if loading { ProgressView() }; if !error.isEmpty { Text(error).foregroundStyle(.secondary) }; ForEach(results) { result in Button { onSelect(result.item); dismiss() } label: { VStack(alignment: .leading) { Text(result.title); Text(result.item.placemark.title ?? "").font(.caption).foregroundStyle(.secondary) } } } }.navigationTitle(title).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } } } }
     }
     private func search() { guard query.trimmingCharacters(in: .whitespaces).count >= 3, !loading else { return }; loading = true; results = []; error = ""; Task { do { results = try await store.searchPlaces(query); if results.isEmpty { error = "No encontramos resultados. Prueba una dirección más precisa." } } catch { self.error = "No se pudo buscar. Comprueba tu conexión." }; loading = false } }
-}
-private struct ProviderWebView: UIViewRepresentable {
-    let url: URL
-    func makeUIView(context: Context) -> WKWebView { let web = WKWebView(); web.load(URLRequest(url: url)); return web }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 extension Color {
     static let fuelCanvas = Color(red: 0.063, green: 0.09, blue: 0.098)

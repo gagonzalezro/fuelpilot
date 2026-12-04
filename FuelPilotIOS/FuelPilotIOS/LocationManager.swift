@@ -9,6 +9,9 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
     @Published private(set) var lastError: Error?
 
     private let manager = CLLocationManager()
+    #if DEBUG
+    private let fixtureLocationDenied = ProcessInfo.processInfo.environment["FUELPILOT_FIXTURE_LOCATION_DENIED"] == "1"
+    #endif
 
     override init() {
         authorizationStatus = manager.authorizationStatus
@@ -16,6 +19,9 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = 50
+        #if DEBUG
+        if fixtureLocationDenied { authorizationStatus = .denied }
+        #endif
     }
 
     var usableLocation: CLLocation? {
@@ -36,6 +42,9 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
     }
 
     func requestPermission() {
+        #if DEBUG
+        if fixtureLocationDenied { return }
+        #endif
         if authorizationStatus == .denied {
             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         } else {

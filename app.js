@@ -15,7 +15,7 @@ function notify(message){$('#toast').textContent=message;$('#toast').hidden=fals
 function status(message,error=false){$('#status').textContent=message;$('#status').classList.toggle('error',error);}
 function eligible(){return (snapshot?.stations??[]).filter(s=>!s.membersOnly||settings.costco);}
 function savedID(id){return saved.some(s=>s.id===id);}
-async function api(path,params){const r=await fetch(`${path}?${new URLSearchParams(params)}`,{signal:AbortSignal.timeout(25000),cache:'no-store'});let data;try{data=await r.json();}catch{throw new Error('No se pudo conectar. Comprueba que has iniciado sesión y vuelve a intentar.');}if(!r.ok)throw new Error(data.error??'Servicio no disponible.');return data;}
+async function api(path,params){const r=await fetch(`${path}?${new URLSearchParams(params)}`,{signal:AbortSignal.timeout(25000),cache:'no-store'});let data;try{data=await r.json();}catch{throw new Error('El servicio de precios no respondió. Comprueba tu conexión o usa FuelPilot en iPhone.');}if(!r.ok)throw new Error(data.error??'Servicio no disponible.');return data;}
 function routePoints(station){const start=[origin.longitude,origin.latitude];return [start,[station.longitude,station.latitude],destination&&mode==='route'?[destination.longitude,destination.latitude]:start];}
 async function getRoute(points){return api('/api/route',{points:JSON.stringify(points)});}
 async function load(){

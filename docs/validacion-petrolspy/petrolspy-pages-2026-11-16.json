@@ -1,0 +1,146 @@
+[
+  {
+    "name": "Civic",
+    "url": "https://petrolspy.com.au/map/latlng/-35.2809/149.13",
+    "status": 200,
+    "observedAt": "2026-11-16T00:42:21.328Z",
+    "rows": [
+      {
+        "station": "7-Eleven Braddon",
+        "prices": "E10 225.9, Premium U95 253.9, P Diesel Fuel 267.9, Unleaded 91 227.9"
+      },
+      {
+        "station": "BP Braddon",
+        "prices": "Unleaded E10 225.9, U95 243.9, U98 252.9, P Diesel 265.9"
+      },
+      {
+        "station": "Reddy Express Braddon",
+        "prices": "Diesel 265.9, U95 248.3, U98 255.8, Unleaded 230.8"
+      },
+      {
+        "station": "Ampol Braddon",
+        "prices": "E10 226.4, U95 245.9, U98 253.9, P Diesel 268.4, Unleaded 229.4"
+      }
+    ]
+  },
+  {
+    "name": "Queanbeyan",
+    "url": "https://petrolspy.com.au/map/latlng/-35.3549/149.232",
+    "status": 200,
+    "observedAt": "2026-11-16T00:42:21.410Z",
+    "rows": [
+      {
+        "station": "Pearl Energy Queanbeyan",
+        "prices": "Diesel Fuel 262.9, E10 209.9, Premium U95 235.9, Unleaded 91 215.9"
+      },
+      {
+        "station": "BP Queanbeyan (Yass Rd)",
+        "prices": "Diesel 263.9, Unleaded E10 215.9, LPG 136.9, U98 239.9, P Diesel 265.9, U91 217.9"
+      },
+      {
+        "station": "Ampol Queanbeyan Bungendore Rd",
+        "prices": "E10 220.8, U95 236.9, P Diesel 274.9, Unleaded 222.8"
+      },
+      {
+        "station": "EG Ampol Queanbeyan",
+        "prices": "E10 217.9, U95 236.9, U98 246.9, P Diesel 271.9, Unleaded 219.9"
+      },
+      {
+        "station": "EG Ampol Hume",
+        "prices": "U95 241.9, U98 251.9, P Diesel 271.9, Unleaded 224.9"
+      },
+      {
+        "station": "Ampol Queanbeyan",
+        "prices": "Unleaded E10 220.9, U95 239.9, U98 249.9, P Diesel 276.9"
+      },
+      {
+        "station": "United Sutton",
+        "prices": "Diesel 275.9, E10 225.9, LPG 120.9, U98 251.9, Unleaded 227.9"
+      },
+      {
+        "station": "Astron Michelago",
+        "prices": "Diesel 279.9, E10 238.9, LPG 139.9, U95 269.9, U98 279.9, Unleaded 239.9"
+      },
+      {
+        "station": "Mobil Queanbeyan",
+        "prices": "Diesel 262.9, E10 209.9, U98 235.9, P Diesel 264.9, Unleaded 215.9"
+      },
+      {
+        "station": "Metro Petroleum Queanbeyan",
+        "prices": "U98 235.9, P Diesel 262.9, Unleaded 215.9"
+      },
+      {
+        "station": "Ampol Hume Diesel Stop",
+        "prices": "Diesel 262.9, P Diesel 265.9"
+      }
+    ]
+  },
+  {
+    "name": "Belconnen",
+    "url": "https://petrolspy.com.au/map/latlng/-35.238/149.065",
+    "status": 200,
+    "observedAt": "2026-11-16T00:42:21.475Z",
+    "rows": [
+      {
+        "station": "Reddy Express Belconnen",
+        "prices": "Diesel Fuel 275.9, E10 228.8, Premium U95 255.8, Unleaded 91 230.8"
+      },
+      {
+        "station": "Reddy Express Belconnen Town Centre",
+        "prices": "Diesel 275.9, U95 248.3, U98 255.8, U91 230.8"
+      },
+      {
+        "station": "EG Ampol Belconnen",
+        "prices": "U95 247.9, U98 257.9, P Diesel 275.9, Unleaded 230.9"
+      },
+      {
+        "station": "7-Eleven Giralang",
+        "prices": "U98 259.9, P Diesel 288.9, Unleaded 233.9"
+      },
+      {
+        "station": "Ampol Kaleen",
+        "prices": "E10 231.9, U95 250.9, U98 260.9, P Diesel 275.9, Unleaded 233.9"
+      }
+    ]
+  },
+  {
+    "name": "Woden",
+    "url": "https://petrolspy.com.au/map/latlng/-35.345/149.086",
+    "status": 200,
+    "observedAt": "2026-11-16T00:42:21.555Z",
+    "rows": [
+      {
+        "station": "Reddy Express Phillip",
+        "prices": "Unleaded 91 249.8, Premium U95 274.8, Diesel Fuel 292.9"
+      },
+      {
+        "station": "BP Express Phillip",
+        "prices": "Unleaded E10 229.9, U95 248.9, U98 257.9, P Diesel 278.9"
+      },
+      {
+        "station": "7-Eleven Phillip",
+        "prices": "E10 228.9, U95 247.9, U98 256.9, P Diesel 275.9, Unleaded 230.9"
+      },
+      {
+        "station": "Metro Phillip",
+        "prices": "E10 227.9, U98 255.9, P Diesel 275.9, Unleaded 229.9"
+      }
+    ]
+  },
+  {
+    "name": "Gungahlin",
+    "url": "https://petrolspy.com.au/map/latlng/-35.186/149.132",
+    "status": 200,
+    "observedAt": "2026-11-16T00:42:21.628Z",
+    "rows": [
+      {
+        "station": "Reddy Express Gungahlin",
+        "prices": "Diesel Fuel 275.9, E10 228.8, Premium U95 255.8, Unleaded 91 230.8"
+      },
+      {
+        "station": "EG Ampol Gungahlin",
+        "prices": "U95 247.9, U98 257.9, P Diesel 275.9, U91 230.9"
+      }
+    ]
+  }
+]

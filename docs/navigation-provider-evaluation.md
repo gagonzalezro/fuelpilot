@@ -1,0 +1,45 @@
+# Embedded navigation providers for FuelPilot (iOS)
+
+Research date: 11 September 2026. This is a source-backed feasibility note, not a commercial quote or an App Store approval decision.
+
+## Decision in one sentence
+
+FuelPilot can offer real, in-app, turn-by-turn driving navigation with **Google Maps Navigation SDK for iOS** or **Mapbox Navigation SDK for iOS**. Both can support a fuel stop as a programmed waypoint and both can run on CarPlay, but CarPlay requires Apple's navigation entitlement and review. Apple's ordinary MapKit is suitable for maps, route calculation and opening Apple Maps; it is not an out-of-the-box embedded navigation engine with spoken guidance and lane UI.
+
+## Comparison
+
+| Provider | In-app driving guidance | Fuel stop + final destination | Voice / lanes / navigation UI | CarPlay | Commercial and approval constraints |
+| --- | --- | --- | --- | --- | --- |
+| Apple MapKit | `MKDirections` returns driving routes, ETA, alternates and steps; the app must render and operate any guidance experience itself. Apple Maps can instead be launched for its navigation UI. | **No confirmed public `MKDirections` multi-waypoint request API**. Do not promise a single programmed `origin -> petrol -> work` route using standard MapKit. | No packaged, in-app navigation UI, voice guidance, lane guidance or automatic rerouting documented for MapKit. | A custom navigation app is technically possible through CarPlay `CPMapTemplate` / `CPNavigationSession`, but FuelPilot would own map rendering, route engine, manoeuvres, spoken guidance and updates. | Apple Maps capability is required for routing services. CarPlay navigation APIs are exclusive to apps granted the navigation entitlement; acceptance remains Apple's decision. |
+| Google Maps Navigation SDK for iOS | **Yes.** Google provides a map layer plus a Navigation Experience with turn cards and other UI; it can be Google-provided or custom. | **Yes.** `setDestinations` accepts an ordered collection of `GMSNavigationWaypoint`s. At each arrival, the app must advance/replace destinations. Max 25 waypoints per request. | Built-in turn-by-turn overlay/turn cards and configurable UI; navigator APIs control voice guidance, audio output and progress. Google documents lane guidance and lane objects in the navigation feed. | **Yes, but Preview/pre-GA** at research time. It uses Apple's `CPMapTemplate` and a TurnByTurn feed. Route selection must happen on phone before CarPlay. | Billing-enabled Google Cloud project and API key/OAuth are mandatory. A navigation request is billed per destination/waypoint. Every driver must accept Google's Navigation SDK terms. Apple CarPlay entitlement and Apple design/safety rules also apply. |
+| Mapbox Navigation SDK for iOS v3 | **Yes.** GA SDK includes routing/rerouting, traffic/incidents/closures avoidance, route rendering, navigation camera and voice playback; its UIKit `NavigationViewController` supplies a full guidance UI. | **Yes.** `NavigationRouteOptions(waypoints:)` supports ordered stops. Up to 25 coordinates for `driving`, but only 3 for `driving-traffic`; stops can be silent or route-separating. | Default UI supplies visual and spoken instructions. It includes lane guidance where the provider has lane data (tertiary visual instruction); full styling/custom navigation composition is available. | **Yes.** v3 has a CarPlay integration path; obtain the Apple CarPlay navigation entitlement. | Commercial Mapbox account/token required. v3 pricing is either metered trips plus MAU, or unlimited trips per MAU; get an account-specific quote/calculator before committing. Apple entitlement, App Review and safe CarPlay templates still govern distribution. |
+
+## What this means for the proposed route
+
+The desired route is a normal ordered multi-stop itinerary:
+
+```text
+current location -> recommended petrol station -> Home / Work
+```
+
+Google and Mapbox both expose waypoint-capable routing, so FuelPilot can calculate its own petrol choice, build that exact ordered itinerary, begin voice navigation inside FuelPilot, and continue automatically after the fuel stop. It should request the provider's route **after** selecting the station, because the provider's traffic/routing model is the authoritative source for the guided route and ETA the driver sees.
+
+For a driving-first MVP, Mapbox is the stronger technical fit if branded navigation, explicit fuel-stop legs, offline resilience and CarPlay are product requirements. Google is viable when Google road/traffic experience is preferred, but its CarPlay capability is currently Preview and must be treated as a delivery risk. Apple-only keeps runtime map cost lower and integrates naturally with the existing MapKit code, but would turn FuelPilot into the owner of a safety-critical navigation stack; it is not the economical path to a polished in-app navigator.
+
+## Constraints that must be designed in, not added later
+
+1. **CarPlay is gated by Apple.** Third-party SDK support does not grant the entitlement. Only navigation-entitled apps can draw a map in the CarPlay window, and CarPlay permits only Apple templates/buttons around it. A physical-car/head-unit test and App Review are mandatory release gates.
+2. **No manual interaction while driving.** Route selection, cancellation and voice-command UX need safe flows. In Google CarPlay specifically, alternate-route selection cannot occur on the vehicle display.
+3. **Cost model changes.** Google bills every requested destination, so a three-point route is three billable destinations. Mapbox bills navigation trips/MAUs (and potentially separate non-session calls). Budget a production usage model, caps/alerts, and a provider-token security design before shipping.
+4. **Do not conflate a route preview with navigation.** MapKit JS is a browser map/directions API; it returns steps and geometry but does not itself provide iOS native, background, voice-led turn-by-turn navigation or CarPlay.
+
+## Recommendation
+
+Choose **Mapbox Navigation SDK iOS v3** for the native FuelPilot navigation product, keeping the existing backend responsible for fuel price and station ranking. Introduce a provider-neutral `NavigationRoute` contract in FuelPilot, then adapt its selected `station + destination` to Mapbox waypoints. Make CarPlay a separately entitlement-gated release phase. Keep Apple Maps hand-off as a robust fallback until the embedded-navigation and CarPlay paths pass device-level validation.
+
+## Official sources
+
+- Apple: [MKDirections](https://developer.apple.com/documentation/mapkit/mkdirections), [MapKit directions legacy guide](https://developer.apple.com/library/archive/documentation/UserExperience/Conceptual/LocationAwarenessPG/ProvidingDirections/ProvidingDirections.html), [Maps capability](https://developer.apple.com/documentation/mapkit/enabling-maps-capability-in-xcode), [CarPlay entitlement request](https://developer.apple.com/documentation/carplay/requesting-carplay-entitlements), [CarPlay navigation integration](https://developer.apple.com/documentation/carplay/integrating-carplay-with-your-navigation-app), [CarPlay content limits](https://developer.apple.com/documentation/carplay/displaying-content-in-carplay), and [CPMapTemplate](https://developer.apple.com/documentation/carplay/cpmaptemplate).
+- Apple web context: [MapKit JS](https://developer.apple.com/documentation/mapkitjs/) and [MapKit JS Directions](https://developer.apple.com/documentation/mapkitjs/directions).
+- Google: [Navigation SDK overview](https://developers.google.com/maps/documentation/navigation/ios-sdk/overview), [navigate a route](https://developers.google.com/maps/documentation/navigation/ios-sdk/route), [GMSNavigator reference](https://developers.google.com/maps/documentation/navigation/ios-sdk/reference/objc/Classes/GMSNavigator), [voice guidance](https://developers.google.com/maps/documentation/navigation/ios-sdk/reference/objc/Enums/GMSNavigationVoiceGuidance.html), [lane navigation feed](https://developers.google.com/maps/documentation/navigation/ios-sdk/nav-only-feed), [CarPlay](https://developers.google.com/maps/documentation/navigation/ios-sdk/carplay), [billing](https://developers.google.com/maps/documentation/navigation/ios-sdk/pricing), and [terms acceptance FAQ](https://developers.google.com/maps/documentation/navigation/ios-sdk/faq).
+- Mapbox: [Navigation SDK iOS v3 overview](https://docs.mapbox.com/ios/navigation/guides/), [route generation and waypoints](https://docs.mapbox.com/ios/navigation/v3/guides/turn-by-turn-navigation/route-generation/), [UI/voice/lane instructions](https://docs.mapbox.com/ios/navigation/guides/turn-by-turn-navigation/user-interface/), [v3 installation/UI](https://docs.mapbox.com/ios/navigation/guides/install/), [CarPlay v3 migration](https://docs.mapbox.com/ios/navigation/v3/guides/migration/migrate-carplay/), [CarPlay entitlement/integration](https://docs.mapbox.com/ios/navigation/v2/guides/system-integration/carplay/), and [pricing](https://docs.mapbox.com/ios/navigation/v3/guides/pricing/).

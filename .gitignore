@@ -9,5 +9,25 @@ FuelPilotIOS/build/
 **/xcuserdata/
 .DS_Store
 dist/
+data/
 
 **/.derivedData/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+*.xcresult
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM/
+
+# Local tooling and generated output
+.DS_Store
+.idea/
+.vscode/
+coverage/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
