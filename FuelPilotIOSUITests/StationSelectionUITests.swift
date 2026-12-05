@@ -193,33 +193,74 @@ final class StationSelectionUITests: XCTestCase {
         attachScreenshot("selected-route-failed-still-navigable")
     }
 
-    func testOverLimitSelectedRouteShowsStateWithoutRecommendationSavings() async throws {
+    func testRouteSavingsUsesFullCorridorAndNetCost() async throws {
+        try routes.enableSavingsAudit()
         launchFixture(routeMode: true)
-        try await waitForState { $0["comparedCount"] as? Int == 6 }
-        try tapRow("near-1")
-        try await waitForState { $0["selectedID"] as? String == "near-1" && $0["routeState"] as? String == "available" }
-        let automaticBefore = state
-        try tapRow("outside-1")
-        try await waitForState { $0["selectedID"] as? String == "outside-1" && $0["routeState"] as? String == "pending" }
-        XCTAssertNil(state["visibleTraceStationID"] as? String)
-        let outward = try await routes.waitForPending(stationID: "outside-1", count: 1)
-        try routes.release(outward[0], distance: 500, expectedTravelTime: 2000)
-        let onward = try await routes.waitForPending(stationID: "outside-1", count: 1)
-        try routes.release(onward[0], distance: 700, expectedTravelTime: 2000)
-        try await waitForState { $0["selectedID"] as? String == "outside-1" && $0["routeState"] as? String == "exceedsDetourLimit" }
-        XCTAssertEqual(cardName, "Fixture Outside Target")
-        XCTAssertEqual(app.staticTexts["station.route-state"].label, "Desvío sobre el máximo · no elegible para la recomendación.")
-        XCTAssertEqual(app.staticTexts["station.card.saving"].label, "—")
-        XCTAssertEqual(state["visibleTraceStationID"] as? String, "outside-1")
-        XCTAssertEqual(state["rankedIDs"] as? [String], automaticBefore["rankedIDs"] as? [String])
-        XCTAssertEqual(state["referenceID"] as? String, automaticBefore["referenceID"] as? String)
-        let events = state["routeEvents"] as? [[String: String]] ?? []
-        XCTAssertTrue(events.contains { $0["toLatitude"] == "-35.2700" && $0["toLongitude"] == "149.1500" }, "The final FuelPilot destination must participate in route detour calculation.")
+        try await waitForState { $0["comparedCount"] as? Int == 4 }
+        XCTAssertEqual(state["rankedIDs"] as? [String], ["audit-winner", "audit-lowest", "audit-fast"])
+        XCTAssertEqual(state["referenceID"] as? String, "audit-fast")
+        XCTAssertEqual(Set(state["stationIDs"] as? [String] ?? []), Set(["audit-fast", "audit-winner", "audit-lowest", "audit-over", "audit-failed"]))
+        XCTAssertTrue(app.staticTexts["station.card.name"].waitForExistence(timeout: 5))
+        XCTAssertEqual(cardName, "Valley Fuel")
+        XCTAssertTrue(app.staticTexts["station.card.saving"].label.contains("6.24"))
+        XCTAssertTrue(app.staticTexts["station.card.comparison"].label.contains("Quick Stop"))
+        XCTAssertTrue(app.staticTexts["4 de 5 estaciones evaluadas · 1 ruta no disponible"].exists)
+
+        try tapRow("audit-over")
+        try await waitForState { $0["selectedID"] as? String == "audit-over" && $0["routeState"] as? String == "exceedsDetourLimit" }
+        XCTAssertEqual(cardName, "Valley Fuel")
         let navigation = app.buttons["station.navigate"]
         try scrollTo(navigation)
         navigation.tap()
-        XCTAssertTrue((state["mapPayload"] as? String ?? "").contains("Fixture Outside Target|-35.2809|149.14|MKLaunchOptionsDirectionsModeDriving"), "The selected station remains the Maps CTA destination in route mode.")
-        attachScreenshot("selected-route-over-detour-limit")
+        try await waitForState { ($0["mapPayload"] as? String ?? "").contains("Valley Fuel|-35.2809|149.89|") }
+        let queries = try routes.fuelRequests()
+        XCTAssertTrue(queries.contains { $0.url == "/api/stations/snapshot?fuel=U91" })
+        XCTAssertTrue(queries.allSatisfy { !$0.url.contains("lat=") && !$0.url.contains("lon=") })
+        attachScreenshot("route-savings-audit")
+    }
+
+    func testSingleValidRouteShowsNoSavingsAmount() async throws {
+        try routes.enableSavingsAudit()
+        try routes.setSnapshotControl(priceOverrides: [:], omitIDs: ["audit-fast", "audit-lowest"])
+        launchFixture(routeMode: true)
+        try await waitForState { $0["comparedCount"] as? Int == 2 }
+        XCTAssertTrue(app.staticTexts["Única opción válida entre las estaciones evaluadas."].waitForExistence(timeout: 5))
+        XCTAssertEqual(cardName, "Valley Fuel")
+        XCTAssertFalse(app.staticTexts["station.card.saving"].exists)
+    }
+
+    func testCentTiePrefersFasterRouteAndStalePricesRemoveRecommendation() async throws {
+        try routes.enableSavingsAudit()
+        try routes.setSnapshotControl(priceOverrides: ["audit-winner": 214.56], omitIDs: ["audit-lowest"])
+        launchFixture(routeMode: true)
+        try await waitForState { $0["comparedCount"] as? Int == 3 }
+        XCTAssertTrue(app.staticTexts["station.card.name"].waitForExistence(timeout: 5))
+        XCTAssertEqual(state["rankedIDs"] as? [String], ["audit-fast", "audit-winner"])
+        XCTAssertEqual(cardName, "Quick Stop")
+        XCTAssertTrue(app.staticTexts["station.card.comparison"].label.contains("No se encontró ahorro adicional"))
+
+        try routes.enableSavingsAudit(stale: true)
+        app.buttons["Actualizar precios"].tap()
+        XCTAssertTrue(app.staticTexts["Actualiza los precios antes de comparar."].waitForExistence(timeout: 8))
+        XCTAssertEqual(state["rankedIDs"] as? [String], [])
+        XCTAssertFalse(app.staticTexts["station.card.name"].exists)
+    }
+
+    func testFuelChangeClearsPreviousRouteWhileNewPricesArePending() async throws {
+        try routes.enableSavingsAudit()
+        try routes.setEmptyFuels(["E10"])
+        try routes.holdFuels(["E10"])
+        launchFixture(routeMode: true)
+        XCTAssertTrue(app.staticTexts["station.card.name"].waitForExistence(timeout: 10))
+        XCTAssertEqual(cardName, "Valley Fuel")
+
+        try tapFuel("E10")
+        _ = try await routes.waitForPendingFuel("E10")
+        try await waitForState { $0["loading"] as? Bool == true && ($0["rankedIDs"] as? [String])?.isEmpty == true }
+        XCTAssertFalse(app.staticTexts["station.card.name"].exists)
+        try routes.releaseFuel("E10")
+        try await waitForState { $0["loading"] as? Bool == false && ($0["stationIDs"] as? [String])?.isEmpty == true }
+        XCTAssertFalse(app.staticTexts["station.card.saving"].exists)
     }
 
     func testRowNavigationOpensItsOwnStationWithoutChangingSelection() async throws {
@@ -256,20 +297,28 @@ final class StationSelectionUITests: XCTestCase {
         attachScreenshot("A13-Apple-Maps-handoff", from: maps)
     }
 
-    func testDeniedGPSKeepsManualZoneSelectionAndMapsAvailable() async throws {
+    func testLocationDeniedDoesNotQueryWithoutOrigin() async throws {
         launchFixture(locationDenied: true)
-        try await waitForState { $0["comparedCount"] as? Int == 6 }
+        XCTAssertTrue(app.staticTexts["Ubicación no autorizada."].waitForExistence(timeout: 5))
+        XCTAssertEqual(state["originName"] as? String, "Elige una zona o usa el GPS")
         app.buttons["Usar GPS"].tap()
-        XCTAssertTrue(app.staticTexts["Ubicación no autorizada. Actívala en Ajustes o busca una zona."].waitForExistence(timeout: 5))
-        XCTAssertEqual(state["originName"] as? String, "Canberra Civic · zona seleccionada")
-        try tapRow("outside-1")
-        try await waitForState { $0["selectedID"] as? String == "outside-1" && $0["routeState"] as? String == "pending" }
-        let navigation = app.buttons["station.navigate"]
-        try scrollTo(navigation)
-        navigation.tap()
-        XCTAssertTrue((navigation.value as? String ?? "").contains("Fixture Outside Target|-35.2809|149.14|MKLaunchOptionsDirectionsModeDriving"))
-        XCTAssertEqual(state["originName"] as? String, "Canberra Civic · zona seleccionada")
-        attachScreenshot("A12-GPS-denied-manual-zone")
+        try tapFuel("E10")
+        app.buttons["Actualizar precios"].tap()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(try routes.fuelRequests().isEmpty)
+        XCTAssertTrue(app.buttons["Buscar zona"].exists)
+        XCTAssertTrue(app.buttons["Abrir Ajustes"].exists)
+    }
+
+    func testAutomaticLocationUsesDeviceCoordinatesOnFirstQuery() async throws {
+        launchFixture()
+        try await waitForState { ($0["originName"] as? String)?.contains("GPS") == true }
+        let requests = try routes.fuelRequests()
+        let first = try XCTUnwrap(requests.first)
+        let components = try XCTUnwrap(URLComponents(string: "http://localhost" + first.url))
+        let values = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(Double(values["lat"] ?? "") ?? 0, -33.87, accuracy: 0.001)
+        XCTAssertEqual(Double(values["lon"] ?? "") ?? 0, 151.21, accuracy: 0.001)
     }
 
     func testE10SelectionRefreshPersistenceAndLateU91ResponseStayFuelSpecific() async throws {
@@ -449,6 +498,10 @@ private struct RouteGateClient {
 
     func reset() throws {
         _ = try request(path: "/__debug/reset", method: "POST")
+    }
+
+    func enableSavingsAudit(stale: Bool = false) throws {
+        _ = try request(path: "/__debug/savings-audit", method: "POST", body: ["stale": stale])
     }
 
     func setGates(_ stationIDs: [String]) throws {

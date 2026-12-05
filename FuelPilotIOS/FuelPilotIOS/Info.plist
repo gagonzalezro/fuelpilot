@@ -26,6 +26,10 @@
 	<string>$(FUELPILOT_SERVICE_URL)</string>
 	<key>FuelPilotDevelopmentAccessToken</key>
 	<string>$(FUELPILOT_DEVELOPMENT_ACCESS_TOKEN)</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.fuelpilot.ios.price-alert-refresh</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

@@ -1,5 +1,5 @@
 import { route, routeSchema } from './maps.ts';
-import { createFuelService, searchSchema, ServiceError } from './fuelcheck.ts';
+import { createFuelService, searchSchema, fuelSchema, ServiceError } from './fuelcheck.ts';
 import type { Env } from './fuelcheck.ts';
 import type { APIAuthorization } from './auth.ts';
 import { unavailableAuthorization } from './auth.ts';
@@ -23,6 +23,13 @@ export function createAPI(env: Env, authorization: APIAuthorization = unavailabl
         if(!parsed.success) return Response.json({error:'Coordenadas inválidas.'},{status:400,headers});
         return Response.json(await route(parsed.data),{headers});
       } catch(error) {return Response.json({error:error instanceof ServiceError?error.message:'Mapas no disponibles.'},{status:503,headers});}
+    }
+    if (url.pathname === '/api/stations/snapshot') {
+      const entries = [...url.searchParams.entries()];
+      const fuel = fuelSchema.safeParse(url.searchParams.get('fuel'));
+      if (entries.length !== 1 || entries[0][0] !== 'fuel' || !fuel.success) return Response.json({error:'Usa un combustible válido.'},{status:400,headers});
+      try { return Response.json(await service.prices(fuel.data), {headers}); }
+      catch(error) { return Response.json({error:error instanceof ServiceError?error.message:'No se pudieron consultar los precios.'},{status:error instanceof ServiceError?error.status:503,headers}); }
     }
     if (url.pathname !== '/api/stations') return Response.json({error:'No encontrado.'},{status:404,headers});
     const query=searchSchema.safeParse(Object.fromEntries(url.searchParams));
