@@ -10,11 +10,11 @@ let package = Package(
             path: "FuelPilotIOS/FuelPilotIOS",
             exclude: [
                 "AppAttest.entitlements", "AppAttestation.swift", "CarPlaySceneDelegate.swift",
-                "ContentView.swift", "Entitlements.plist", "FuelPilotIOSApp.swift",
+                "ContentView.swift", "Entitlements.plist", "FuelPilotIOSApp.swift", "PriceAlertService.swift",
                 "FuelPilotModels.swift", "FuelPilotShortcuts.swift", "Info-CarPlay.plist",
                 "Info.plist", "LocationManager.swift",
             ],
-            sources: ["FuelMath.swift", "NavigationJournal.swift"]
+            sources: ["FuelMath.swift", "NavigationJournal.swift", "RouteLibrary.swift", "PriceAlertEvaluator.swift"]
         ),
         .testTarget(name: "FuelMathTests", dependencies: ["FuelMath"], path: "tests/FuelMathTests"),
     ]

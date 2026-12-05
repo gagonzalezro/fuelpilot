@@ -4,6 +4,7 @@ struct FuelCost: Equatable {
     let fill: Double
     let travel: Double
     var total: Double { fill + travel }
+    var totalInCents: Double { (total * 100).rounded() }
     static func calculate(priceCents: Double, litres: Double, consumption: Double, metres: Double) -> FuelCost? {
         guard [priceCents, litres, consumption, metres].allSatisfy(\.isFinite), priceCents > 0, priceCents <= 1000,
               (1...200).contains(litres), (1...40).contains(consumption), metres >= 0 else { return nil }

@@ -1,6 +1,7 @@
 import CarPlay
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
 struct FuelPilotIOSApp: App {
@@ -14,7 +15,22 @@ struct FuelPilotIOSApp: App {
     }
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        BGPriceAlertRefresh.register()
+        PriceAlertService.shared.scheduleBackgroundRefreshIfNeeded()
+        return true
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        await MainActor.run { FuelPilotStore.shared.tab = .saved }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         #if CARPLAY
         if connectingSceneSession.role == .carTemplateApplication {

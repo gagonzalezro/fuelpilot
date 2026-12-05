@@ -18,6 +18,22 @@ const stations = [
 }));
 
 const e10Prices = [189.9, 190.9, 191.9, 169.9, 170.9, 171.9, 199.9, 189.9, 209.9];
+const savingsStations = [
+  ['audit-fast', 'Quick Stop', -35.2809, 149.32, 215, 0, 0],
+  ['audit-winner', 'Valley Fuel', -35.2809, 149.89, 199, 1000, 120],
+  ['audit-lowest', 'Cut Price', -35.2809, 149.70, 190, 27000, 600],
+  ['audit-over', 'Long Interchange', -35.2809, 149.45, 150, 1000, 601],
+  ['audit-failed', 'Unavailable Stop', -35.2809, 149.52, 160, 0, 0],
+  ['audit-off', 'Outside Corridor', -35.3400, 149.60, 110, 0, 0],
+  ['audit-members', 'Members Stop', -35.2809, 149.60, 130, 0, 0],
+].map(([id, name, latitude, longitude, priceCents, extraMetres, extraSeconds]) => ({
+  id, name, latitude, longitude, priceCents, extraMetres, extraSeconds, fuel: 'U91',
+  brand: 'Audit Fuel', address: `${name} · Audit`, reportedAt: '2026-12-04T00:00:00Z',
+  membersOnly: id === 'audit-members', distanceKm: (longitude - 149.13) * 90,
+}));
+let savingsAudit = false;
+let auditStale = false;
+const activeStations = () => savingsAudit ? savingsStations : stations;
 const emptyFuelTypes = new Set();
 const mismatchedFuelTypes = new Set();
 const heldFuelTypes = new Set();
@@ -26,13 +42,17 @@ const priceOverrides = new Map();
 const pendingFuelRequests = new Map();
 const fuelRequests = [];
 function snapshotFor(fuel, radiusKm) {
+  const source = activeStations();
   const values = fuel === 'E10'
-    ? stations.map((station, index) => ({ ...station, priceCents: e10Prices[index], fuel: 'E10' }))
-    : stations.map(station => ({ ...station }));
-  const visibleValues = values.filter(station => !omittedStationIDs.has(station.id)).map(station => ({ ...station, priceCents: priceOverrides.get(station.id) ?? station.priceCents }));
+    ? source.map((station, index) => ({ ...station, priceCents: e10Prices[index], fuel: 'E10' }))
+    : source.map(station => ({ ...station }));
+  const visibleValues = values.filter(station => !omittedStationIDs.has(station.id)).map(station => ({
+    ...station, priceCents: priceOverrides.get(station.id) ?? station.priceCents,
+    ...(radiusKm === undefined ? { distanceKm: undefined } : {}),
+  }));
   return {
     stations: emptyFuelTypes.has(fuel) ? [] : visibleValues, fetchedAt: new Date().toISOString(),
-    source: 'FuelPilot local fixture', accessMode: 'fixture', stale: false, warning: null,
+    source: 'FuelPilot local fixture', accessMode: 'fixture', stale: savingsAudit && auditStale, warning: null,
     radiusKm, total: emptyFuelTypes.has(fuel) ? 0 : visibleValues.length,
   };
 }
@@ -55,7 +75,7 @@ function sendJSON(response, status, value, headers = {}) {
 }
 
 function stationAt(latitude, longitude) {
-  return stations.find(station => Math.abs(station.latitude - latitude) < 0.00001 && Math.abs(station.longitude - longitude) < 0.00001);
+  return activeStations().find(station => Math.abs(station.latitude - latitude) < 0.00001 && Math.abs(station.longitude - longitude) < 0.00001);
 }
 
 const server = createServer(async (request, response) => {
@@ -72,8 +92,17 @@ const server = createServer(async (request, response) => {
     omittedStationIDs.clear();
     priceOverrides.clear();
     fuelRequests.length = 0;
+    savingsAudit = false;
+    auditStale = false;
     nextRouteId = 1;
     sendJSON(response, 200, { reset: true });
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/__debug/savings-audit') {
+    const options = await readJSON(request);
+    savingsAudit = true;
+    auditStale = options.stale === true;
+    sendJSON(response, 200, { enabled: true });
     return;
   }
   if (request.method === 'GET' && url.pathname === '/__debug/pending') {
@@ -159,16 +188,34 @@ const server = createServer(async (request, response) => {
       return;
     }
     const id = `route-${nextRouteId++}`;
+    if (savingsAudit) {
+      const headers = { 'x-route-id': id };
+      const station = fromStation ?? toStation;
+      if (station?.id === 'audit-failed') {
+        sendJSON(response, 503, { error: 'Audit route failure' }, headers);
+      } else if (station) {
+        sendJSON(response, 200, {
+          distance: 75000 + (toStation ? station.extraMetres : 0),
+          expectedTravelTime: 3600 + (toStation ? station.extraSeconds : 0),
+          coordinates,
+        }, headers);
+      } else {
+        sendJSON(response, 200, { distance: 150000, expectedTravelTime: 7200,
+          coordinates: [[fromCoordinate.latitude, fromCoordinate.longitude], [-35.2809, 149.93], [toCoordinate.latitude, toCoordinate.longitude]],
+        }, headers);
+      }
+      return;
+    }
     const distance = Math.max(1, Math.round(Math.abs(toCoordinate.latitude - fromCoordinate.latitude) * 111000 + Math.abs(toCoordinate.longitude - fromCoordinate.longitude) * 90000));
     sendJSON(response, 200, { distance, expectedTravelTime: distance / 13.9, coordinates }, { 'x-route-id': id });
     return;
   }
-  if (request.method !== 'GET' || url.pathname !== '/api/stations') {
+  if (request.method !== 'GET' || !['/api/stations', '/api/stations/snapshot'].includes(url.pathname)) {
     response.writeHead(404).end('Not found');
     return;
   }
   const fuel = url.searchParams.get('fuel') ?? 'U91';
-  const radiusKm = Number(url.searchParams.get('radius') ?? 10);
+  const radiusKm = url.pathname.endsWith('/snapshot') ? undefined : Number(url.searchParams.get('radius') ?? 10);
   fuelRequests.push({ fuel, url: url.pathname + url.search, requestedAt: new Date().toISOString() });
   if (heldFuelTypes.has(fuel)) {
     pendingFuelRequests.set(fuel, { response, radiusKm });

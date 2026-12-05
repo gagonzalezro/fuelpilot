@@ -14,8 +14,10 @@ export class ServiceError extends Error {
 const stationSchema = z.object({code: z.union([z.string(), z.number()]), name: z.string().min(1), brand: z.string().default(''), address: z.string().min(1), location: z.object({latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180)})});
 const priceSchema = z.object({stationcode: z.union([z.string(), z.number()]), fueltype: z.string(), price: z.number().positive().max(1000), priceunit: z.string().optional(), lastupdated: z.string().min(1)});
 const responseSchema = z.object({stations: z.array(z.unknown()), prices: z.array(z.unknown())});
-export type Station = {id: string; name: string; brand: string; address: string; latitude: number; longitude: number; priceCents: number; fuel: string; reportedAt: string; membersOnly: boolean; distanceKm: number};
-export type Snapshot = {stations: Station[]; fetchedAt: string; source: string; accessMode: string; stale: boolean; warning: string | null; radiusKm: number; total: number};
+type PricedStation = {id: string; name: string; brand: string; address: string; latitude: number; longitude: number; priceCents: number; fuel: string; reportedAt: string; membersOnly: boolean};
+export type Station = PricedStation & {distanceKm: number};
+type PriceSnapshot = {stations: PricedStation[]; fetchedAt: string; source: string; accessMode: string; stale: boolean; warning: string | null; total: number};
+export type Snapshot = PriceSnapshot & {stations: Station[]; radiusKm: number};
 
 export function distanceKm(a: number, b: number, c: number, d: number) {
   const rad = Math.PI / 180; const h = Math.sin((c-a)*rad/2)**2 + Math.cos(a*rad)*Math.cos(c*rad)*Math.sin((d-b)*rad/2)**2;
@@ -25,7 +27,7 @@ function reportedOrder(value: string) {
   const match=value.match(/^(\d{2})\/(\d{2})\/(\d{4})(.*)$/);
   return match ? match[3]+'-'+match[2]+'-'+match[1]+match[4] : value;
 }
-export function normalize(raw: unknown, query: Search): {stations: Station[]; rejected: number} {
+function normalizePrices(raw: unknown, fuel: Search['fuel']): {stations: PricedStation[]; rejected: number} {
   const payload = responseSchema.parse(raw);
   const prices = new Map<string, z.infer<typeof priceSchema>>();
   let rejected = 0;
@@ -33,22 +35,31 @@ export function normalize(raw: unknown, query: Search): {stations: Station[]; re
     const parsed = priceSchema.safeParse(row);
     if (!parsed.success) { rejected++; continue; }
     const p = parsed.data;
-    if (p.fueltype !== query.fuel || (p.priceunit && p.priceunit !== 'litre')) continue;
+    if (p.fueltype !== fuel || (p.priceunit && p.priceunit !== 'litre')) continue;
     const old = prices.get(String(p.stationcode));
     if (!old || reportedOrder(p.lastupdated) > reportedOrder(old.lastupdated)) prices.set(String(p.stationcode), p);
   }
-  const seen = new Set<string>(); const stations: Station[] = [];
+  const seen = new Set<string>(); const stations: PricedStation[] = [];
   for (const row of payload.stations) {
     const parsed = stationSchema.safeParse(row);
     if (!parsed.success) { rejected++; continue; }
     const s = parsed.data; const p = prices.get(String(s.code));
     if (!p || seen.has(String(s.code))) continue;
     seen.add(String(s.code));
-    const distance = distanceKm(query.lat, query.lon, s.location.latitude, s.location.longitude);
-    if (distance > query.radius) continue;
-    stations.push({id: String(s.code), name:s.name,brand:s.brand,address:s.address,latitude:s.location.latitude,longitude:s.location.longitude,priceCents:p.price,fuel:query.fuel,reportedAt:p.lastupdated,membersOnly:/costco|members?\s*only/i.test(s.name+' '+s.brand),distanceKm:distance});
+    stations.push({id: String(s.code), name:s.name,brand:s.brand,address:s.address,latitude:s.location.latitude,longitude:s.location.longitude,priceCents:p.price,fuel,reportedAt:p.lastupdated,membersOnly:/costco|members?\s*only/i.test(s.name+' '+s.brand)});
   }
-  return {stations:stations.sort((a,b)=>a.priceCents-b.priceCents || a.distanceKm-b.distanceKm), rejected};
+  return {stations, rejected};
+}
+
+function withinRadius(stations: PricedStation[], query: Search): Station[] {
+  return stations.map(station => ({ ...station, distanceKm: distanceKm(query.lat, query.lon, station.latitude, station.longitude) }))
+    .filter(station => station.distanceKm <= query.radius)
+    .sort((a, b) => a.priceCents - b.priceCents || a.distanceKm - b.distanceKm);
+}
+
+export function normalize(raw: unknown, query: Search): {stations: Station[]; rejected: number} {
+  const {stations, rejected} = normalizePrices(raw, query.fuel);
+  return {stations: withinRadius(stations, query), rejected};
 }
 
 // A single statewide snapshot serves every fuel and location. GPS coordinates never go to FuelCheck.
@@ -97,8 +108,7 @@ export function createFuelService(env: Env, fetcher: typeof fetch = fetch, now =
       snapshot={raw,time:now()}; retryAfter=0;
     } catch (error) { token=undefined; throw error; }
   }
-  return {
-    async search(query: Search): Promise<Snapshot> {
+  async function prices(fuel: Search['fuel']): Promise<PriceSnapshot> {
       let warning: string | null = null;
       if (!snapshot || now()-snapshot.time >= 15*60000) {
         if (now() < retryAfter) {
@@ -117,9 +127,16 @@ export function createFuelService(env: Env, fetcher: typeof fetch = fetch, now =
       }
       if (!snapshot) throw new ServiceError('Sin precios disponibles.');
       const stale=now()-snapshot.time >= 15*60000;
-      const normalized=normalize(snapshot.raw,query);
+      const normalized=normalizePrices(snapshot.raw,fuel);
       if (normalized.rejected) warning=[warning,'Se omitieron registros inválidos del proveedor.'].filter(Boolean).join(' ');
-      return {stations:normalized.stations.slice(0,100),total:normalized.stations.length,fetchedAt:new Date(snapshot.time).toISOString(),source:'FuelCheck NSW / ACT',accessMode:trial?'public-trial':'subscribed',stale,warning,radiusKm:query.radius};
+      return {stations:normalized.stations,total:normalized.stations.length,fetchedAt:new Date(snapshot.time).toISOString(),source:'FuelCheck NSW / ACT',accessMode:trial?'public-trial':'subscribed',stale,warning};
+  }
+  return {
+    prices,
+    async search(query: Search): Promise<Snapshot> {
+      const snapshot = await prices(query.fuel);
+      const stations = withinRadius(snapshot.stations, query);
+      return {...snapshot, stations:stations.slice(0,100), total:stations.length, radiusKm:query.radius};
     },
   };
 }
