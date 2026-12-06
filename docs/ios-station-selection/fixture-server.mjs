@@ -23,7 +23,8 @@ const savingsStations = [
   ['audit-winner', 'Valley Fuel', -35.2809, 149.89, 199, 1000, 120],
   ['audit-lowest', 'Cut Price', -35.2809, 149.70, 190, 27000, 600],
   ['audit-over', 'Long Interchange', -35.2809, 149.45, 150, 1000, 601],
-  ['audit-failed', 'Unavailable Stop', -35.2809, 149.52, 160, 0, 0],
+  // Keep the intentionally failing route visible in the corridor, but outside the initial cheapest/nearest eight.
+  ['audit-failed', 'Unavailable Stop', -35.2970, 149.52, 160, 0, 0],
   ['audit-off', 'Outside Corridor', -35.3400, 149.60, 110, 0, 0],
   ['audit-members', 'Members Stop', -35.2809, 149.60, 130, 0, 0],
 ].map(([id, name, latitude, longitude, priceCents, extraMetres, extraSeconds]) => ({
@@ -31,9 +32,32 @@ const savingsStations = [
   brand: 'Audit Fuel', address: `${name} · Audit`, reportedAt: '2026-12-04T00:00:00Z',
   membersOnly: id === 'audit-members', distanceKm: (longitude - 149.13) * 90,
 }));
+const largeCorridorStations = Array.from({ length: 10 }, (_, index) => {
+  const number = index + 1;
+  return {
+    id: `audit-extra-${String(number).padStart(2, '0')}`,
+    name: `Corridor Stop ${number}`,
+    latitude: -35.2809,
+    longitude: 149.35 + number * 0.05,
+    priceCents: 170 + number,
+    extraMetres: 0,
+    extraSeconds: 0,
+    fuel: 'U91',
+    brand: 'Audit Fuel',
+    address: `Corridor Stop ${number} · Audit`,
+    reportedAt: '2026-12-04T00:00:00Z',
+    membersOnly: false,
+    distanceKm: (0.22 + number * 0.05) * 90,
+  };
+});
 let savingsAudit = false;
 let auditStale = false;
-const activeStations = () => savingsAudit ? savingsStations : stations;
+let largeCorridorAudit = false;
+let overlapPins = false;
+const overlapPinCoordinate = { latitude: -35.2809, longitude: 149.17 };
+const activeStations = () => largeCorridorAudit
+  ? [...savingsStations.map(station => station.id === 'audit-failed' ? { ...station, priceCents: 999 } : station), ...largeCorridorStations]
+  : savingsAudit ? savingsStations : stations;
 const emptyFuelTypes = new Set();
 const mismatchedFuelTypes = new Set();
 const heldFuelTypes = new Set();
@@ -47,7 +71,9 @@ function snapshotFor(fuel, radiusKm) {
     ? source.map((station, index) => ({ ...station, priceCents: e10Prices[index], fuel: 'E10' }))
     : source.map(station => ({ ...station }));
   const visibleValues = values.filter(station => !omittedStationIDs.has(station.id)).map(station => ({
-    ...station, priceCents: priceOverrides.get(station.id) ?? station.priceCents,
+    ...station,
+    ...(overlapPins && ['audit-fast', 'audit-winner'].includes(station.id) ? overlapPinCoordinate : {}),
+    priceCents: priceOverrides.get(station.id) ?? station.priceCents,
     ...(radiusKm === undefined ? { distanceKm: undefined } : {}),
   }));
   return {
@@ -75,6 +101,9 @@ function sendJSON(response, status, value, headers = {}) {
 }
 
 function stationAt(latitude, longitude) {
+  if (overlapPins && Math.abs(latitude - overlapPinCoordinate.latitude) < 0.00001 && Math.abs(longitude - overlapPinCoordinate.longitude) < 0.00001) {
+    return activeStations().find(station => station.id === 'audit-winner');
+  }
   return activeStations().find(station => Math.abs(station.latitude - latitude) < 0.00001 && Math.abs(station.longitude - longitude) < 0.00001);
 }
 
@@ -94,6 +123,8 @@ const server = createServer(async (request, response) => {
     fuelRequests.length = 0;
     savingsAudit = false;
     auditStale = false;
+    largeCorridorAudit = false;
+    overlapPins = false;
     nextRouteId = 1;
     sendJSON(response, 200, { reset: true });
     return;
@@ -103,6 +134,18 @@ const server = createServer(async (request, response) => {
     savingsAudit = true;
     auditStale = options.stale === true;
     sendJSON(response, 200, { enabled: true });
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/__debug/overlap-pins') {
+    const options = await readJSON(request);
+    overlapPins = options.enabled === true;
+    sendJSON(response, 200, { overlapPins });
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/__debug/large-corridor-audit') {
+    largeCorridorAudit = true;
+    savingsAudit = true;
+    sendJSON(response, 200, { enabled: true, visibleCorridorStations: 15, routeCandidates: 8 });
     return;
   }
   if (request.method === 'GET' && url.pathname === '/__debug/pending') {

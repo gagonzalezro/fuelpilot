@@ -8,6 +8,7 @@ struct ContentView: View {
     @StateObject private var priceAlerts = PriceAlertService.shared
     @StateObject private var location = LocationManager()
     @State private var position: MapCameraPosition = .automatic
+    @State private var mapCameraRevision = 0
     @State private var placePurpose: PlacePurpose?
     @State private var didStartLocation = false
     @State private var vehicleDraft = VehiclePreferences()
@@ -25,6 +26,7 @@ struct ContentView: View {
             savedPage.tag(AppTab.saved).tabItem { Label("Guardadas", systemImage: "heart") }
             profile.tag(AppTab.profile).tabItem { Label("Vehículo", systemImage: "car") }
         }
+        .background(Color.fuelCanvas.ignoresSafeArea())
         .tint(Color.fuelMint)
         .onAppear { if !didStartLocation { didStartLocation = true; location.start() } }
         .onChange(of: store.mode) { _, _ in store.refresh() }
@@ -69,27 +71,51 @@ struct ContentView: View {
     private var search: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 11) {
                     HStack { (Text("fuel") + Text("pilot").foregroundColor(Color.fuelCoral)).font(.system(size: 26, weight: .heavy, design: .rounded)); Spacer(); Button { store.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }.disabled(store.loading).accessibilityLabel("Actualizar precios") }
                     #if DEBUG
                     Text(store.debugAuditState).font(.system(size: 1)).frame(width: 1, height: 1).opacity(0.01).accessibilityIdentifier("debug.audit-state").accessibilityHidden(false)
                     #endif
-                    Text("Tu próxima\nbuena parada.").font(.system(size: 40, weight: .bold, design: .rounded)).tracking(-1.5)
                     HStack { Button { location.start() } label: { Label("Usar GPS", systemImage: "location") }.buttonStyle(.bordered); Button("Buscar zona") { placePurpose = .origin }; if location.authorizationStatus == .denied { Button("Abrir Ajustes") { location.openSettings() } } }
                     Text(location.waiting ? "Obteniendo ubicación…" : store.originName).font(.caption).foregroundStyle(Color.fuelMuted)
                     if let error = location.lastError { Text(error).font(.caption).foregroundStyle(Color.fuelCoral) }
                     Picker("Combustible", selection: Binding(get: { store.preferences.fuel }, set: { store.selectFuel($0) })) { ForEach(FuelType.allCases) { Text($0.title).tag($0).accessibilityIdentifier("fuel.option.\($0.rawValue)") } }.pickerStyle(.segmented).accessibilityIdentifier("fuel.selector")
                     Picker("Búsqueda", selection: $store.mode) { ForEach(SearchMode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
-                    if store.mode == .route { Button { placePurpose = .destination } label: { Label(store.destination?.name ?? "Añadir destino", systemImage: "mappin.and.ellipse") }; Text("Corredor de 2 km a cada lado de la ruta · máximo \(Int(store.preferences.maxDetour)) min de desvío.").font(.caption).foregroundStyle(Color.fuelMuted) }
-                    HStack(alignment: .top) { if store.loading { ProgressView() }; Text(store.message).font(.caption).foregroundStyle(Color.fuelMuted) }
-                    if store.mode == .route {
-                        HStack { if store.calculating { ProgressView() }; Text(store.routeMessage).font(.caption).foregroundStyle(Color.fuelMuted) }
-                        if !store.calculating, store.fresh, let station = store.ranked.first { recommendation(station) }
-                    } else if let station = store.selected { recommendation(station) }
-                    else if !store.loading { ContentUnavailableView("Sin estaciones", systemImage: "fuelpump", description: Text("Prueba otra zona, otro combustible o un radio mayor.")) }
+                    if store.mode == .route { Button { placePurpose = .destination } label: { Label(store.destination?.name ?? "Añadir destino", systemImage: "mappin.and.ellipse") } }
+                    if !store.fresh || store.loading {
+                        HStack(alignment: .top) { if store.loading { ProgressView() }; Text(store.userMessage).font(.caption).foregroundStyle(Color.fuelMuted) }
+                    }
+                    if store.mode == .route && store.calculating {
+                        ProgressView("Buscando paradas en tu ruta…")
+                    }
+                    if !store.calculating, store.fresh, let station = store.ranked.first { recommendation(station) }
+                    else if store.mode == .route && store.destination == nil {
+                        Text("Añade un destino para comparar paradas.").font(.caption).foregroundStyle(Color.fuelMuted)
+                    }
+                    else if !store.loading && !store.calculating && store.fresh {
+                        if store.stations.isEmpty {
+                            ContentUnavailableView("Sin estaciones", systemImage: "fuelpump", description: Text("Prueba otra zona u otro combustible."))
+                        } else {
+                            ContentUnavailableView("Sin rutas disponibles", systemImage: "fuelpump", description: Text("Prueba otra zona, otro combustible o un radio mayor."))
+                        }
+                    }
                     map
-                    HStack { Text("Compara estaciones").font(.title3.bold()); Spacer(); Text("\(store.stations.count)").foregroundStyle(Color.fuelMuted) }
-                    ForEach(store.stations) { station in stationRow(station, cached: false) }
+                    HStack {
+                        Text(store.mode == .route ? "Estaciones en el corredor" : "Estaciones cercanas").font(.title3.bold())
+                        Spacer()
+                        if store.mode == .route && store.stations.isEmpty && (store.loading || store.calculating) {
+                            Text("Calculando…").foregroundStyle(Color.fuelMuted)
+                        } else {
+                            Text("\(store.stations.count)").foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.list.count")
+                        }
+                    }
+                    if store.mode == .route, store.fresh, !store.calculating, !store.automaticCandidates.isEmpty {
+                        let candidates = store.automaticCandidates
+                        Text("\(candidates.filter { store.trips[$0.id] != nil }.count) de \(candidates.count) preseleccionadas con costo calculado")
+                            .font(.caption).foregroundStyle(Color.fuelMuted)
+                            .accessibilityIdentifier("station.list.compared-count")
+                    }
+                    ForEach(store.displayStations) { station in stationRow(station, cached: false) }
                     sourceNote
                 }.padding(20)
             }.background(Color.fuelCanvas).toolbar(.hidden, for: .navigationBar).refreshable { store.refresh() }
@@ -97,99 +123,194 @@ struct ContentView: View {
     }
     private func recommendation(_ station: FuelStation) -> some View {
         let trip = store.trips[station.id]
-        let reference = store.ranked.first
-        let referenceTrip = reference.flatMap { store.trips[$0.id] }
-        let saving = trip.flatMap { selected in referenceTrip.map { reference in
-            (reference.cost.totalInCents - selected.cost.totalInCents) / 100
-        } } ?? 0
-        return VStack(alignment: .leading, spacing: 18) {
+        let reference = store.comparisonReference(for: station)
+        let savingCents = reference.flatMap { store.comparisonDifferenceCents(for: station, reference: $0) }
+        return VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 8) { Text(store.ranked.first?.id == station.id && store.fresh ? "MENOR COSTE ENTRE LAS EVALUADAS" : "ESTACIÓN SELECCIONADA").font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.fuelMint); Text(station.name).font(.title3.bold()).accessibilityIdentifier("station.card.name"); Text(station.address).font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.address") }
+                VStack(alignment: .leading, spacing: 8) { Text(store.ranked.first?.id == station.id && store.fresh ? "MENOR COSTO ENTRE LAS EVALUADAS" : "ESTACIÓN SELECCIONADA").font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.fuelMint); Text(station.name).font(.title3.bold()).accessibilityIdentifier("station.card.name"); Text(station.address).font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.address") }
                 Spacer(); saveButton(station)
             }
             HStack(alignment: .bottom) {
-                (Text(store.fresh ? station.price : "—").font(.system(size: 40, weight: .semibold, design: .rounded)) + Text("/L").font(.caption)).accessibilityIdentifier("station.card.price")
+                VStack(alignment: .leading, spacing: 3) {
+                    let fillOnlyEstimate = FuelCost.calculate(priceCents: station.priceCents, litres: store.preferences.litres, consumption: store.preferences.consumption, metres: 0)?.fill
+                    let estimatedTotal = trip.map { Double($0.cost.totalInCents) / 100 } ?? fillOnlyEstimate
+                    Text(store.fresh ? (estimatedTotal.map(money) ?? "—") : "—")
+                        .font(.system(size: 34, weight: .semibold, design: .rounded)).accessibilityIdentifier("station.card.total")
+                    Text(trip.map { $0.exceedsDetourLimit ? "TOTAL ESTIMADO · FUERA DEL LÍMITE" : "TOTAL ESTIMADO · \(Int(store.preferences.litres)) L" } ?? "CARGA ESTIMADA · RUTA NO CALCULADA")
+                        .font(.system(size: 8, design: .monospaced)).foregroundStyle(Color.fuelMuted)
+                    Text(store.fresh ? "\(station.price) por litro" : "Precio no actualizado")
+                        .font(.caption2).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.price")
+                }
                 Spacer()
-                if store.mode != .route || store.ranked.count > 1 { VStack(alignment: .trailing) { Text(referenceTrip != nil && saving < 0 ? "COSTE EXTRA ESTIMADO" : "AHORRO ESTIMADO").font(.system(size: 8, design: .monospaced)); Text(store.fresh && trip != nil && trip?.exceedsDetourLimit == false && referenceTrip != nil ? money(abs(saving)) : "—").font(.title2.bold()).foregroundStyle(Color.fuelMint).accessibilityIdentifier("station.card.saving"); Text("para \(Int(store.preferences.litres)) litros").font(.caption2) }.foregroundStyle(Color.fuelMuted) }
             }
             if store.mode == .route && store.ranked.count == 1 { Text("Única opción válida entre las estaciones evaluadas.").font(.caption) }
             if let trip { Text("\(Int(ceil(trip.duration / 60))) min \(store.mode == .route ? "extra" : "ida y vuelta") · \(String(format: "%.1f", trip.distance / 1000)) km").font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.route-summary") }
-            if store.fresh, let trip, !trip.exceedsDetourLimit, let reference {
-                let costText = station.id == reference.id ? "Es la recomendada" : saving == 0 ? "Mismo coste que \(reference.name)" : saving > 0 ? "Ahorras \(money(saving)) frente a \(reference.name)" : "Cuesta \(money(-saving)) más que \(reference.name)"
-                Text(costText).font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.comparison")
-                if let fastest = store.reference, fastest.id != reference.id, fastest.id != station.id, let fastestTrip = store.trips[fastest.id] {
-                    let minuteDifference = Int((trip.duration - fastestTrip.duration) / 60)
-                    let timeText = minuteDifference > 0 ? "\(minuteDifference) min más" : minuteDifference < 0 ? "\(-minuteDifference) min menos" : "menos de 1 min de diferencia"
-                    let fastestSaving = (fastestTrip.cost.totalInCents - trip.cost.totalInCents) / 100
-                    let fastestCost = fastestSaving > 0 ? "ahorras \(money(fastestSaving))" : fastestSaving < 0 ? "cuesta \(money(-fastestSaving)) más" : "mismo coste"
-                    Text("Frente a la opción más rápida (\(fastest.name)): \(fastestCost) · \(timeText).")
-                        .font(.caption2).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.fast-comparison")
-                }
+            if store.fresh, let trip, !trip.exceedsDetourLimit, let reference, let savingCents {
+                let saving = Double(savingCents) / 100
+                let costText = saving == 0 ? "Mismo costo que \(reference.name)" : saving > 0 ? "Ahorras \(money(saving)) frente a \(reference.name)" : "Cuesta \(money(-saving)) más que \(reference.name)"
+                Text(costText).font(.caption).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.card.saving")
             }
-            HStack { if store.routeStates[station.id] == .pending { ProgressView().accessibilityLabel("Calculando ruta") }; Text(store.routeMessage(for: station)).font(.caption2).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.route-state"); Spacer(); Button { store.navigate(station) } label: { Label("Navegar", systemImage: "arrow.up.right").font(.subheadline.bold()) }.buttonStyle(.borderedProminent).tint(Color.fuelCoral).foregroundStyle(Color.fuelCanvas).accessibilityIdentifier("station.navigate").accessibilityValue(store.debugLastMapPayload) }
+            HStack { Spacer(); Button { store.navigate(station) } label: { Label("Navegar", systemImage: "arrow.up.right").font(.subheadline.bold()) }.buttonStyle(.borderedProminent).tint(Color.fuelCoral).foregroundStyle(Color.fuelCanvas).accessibilityIdentifier("station.navigate").accessibilityValue(store.debugLastMapPayload) }
             DisclosureGroup("¿Cómo se compara?") {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let trip, store.fresh { Text("Carga: \(money(trip.cost.fill)). Combustible del desplazamiento: \(money(trip.cost.travel)). Total: \(money(trip.cost.total))."); Text("Comparación con \(reference?.name ?? "la opción de menor desplazamiento") entre las estaciones evaluadas.") }
+                    if store.mode == .route {
+                        Text("Corredor de 2 km a cada lado de la ruta · máximo \(Int(store.preferences.maxDetour)) min de desvío.")
+                    }
+                    if let trip, store.fresh {
+                        Text("Carga: \(money(trip.cost.fill)). Combustible del desplazamiento: \(money(trip.cost.travel)). Total: \(money(Double(trip.cost.totalInCents) / 100)).")
+                    }
+                    if let reference, savingCents != nil {
+                        Text(store.mode == .route
+                             ? "Referencia: \(reference.name), la alternativa elegible con menor duración (la más rápida)."
+                             : "Referencia: \(reference.name), la alternativa elegible de menor costo.")
+                    } else if reference != nil { Text("La comparación estará lista cuando termine el cálculo.") }
+                    else { Text("No hay otra estación elegible para comparar.") }
                     Text(store.mode == .nearby ? "Supone ida y vuelta al punto de salida." : "Se resta la distancia y el tiempo de la ruta directa al destino.")
                     Text(store.mode == .route ? "Hasta ocho estaciones: cuatro de menor precio y cuatro más cercanas al corredor. No incluye peajes, descuentos ni el valor de tu tiempo." : "Hasta seis opciones: tres más baratas y tres más cercanas. No incluye peajes, descuentos ni el valor de tu tiempo.")
                 }.font(.caption).foregroundStyle(Color.fuelMuted).padding(.top, 10)
             }.font(.caption)
         }.padding(20).background(RoundedRectangle(cornerRadius: 22).fill(Color.fuelPanel)).overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.fuelMint.opacity(0.25)))
     }
-    private func selectedStationDetail(_ station: FuelStation) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("ESTACIÓN SELECCIONADA").font(.system(size: 9, design: .monospaced)).foregroundStyle(Color.fuelMint)
-            Text(station.name).font(.title3.bold()).accessibilityIdentifier("station.selected.name")
-            Text(station.address).font(.caption).foregroundStyle(Color.fuelMuted)
-            if store.calculating {
-                Text("Comparación en curso. Espera a que terminen las rutas evaluadas.").font(.caption).accessibilityIdentifier("station.selected.state")
-            } else if let trip = store.trips[station.id], store.fresh, !trip.exceedsDetourLimit {
-                Text("\(money(trip.cost.total)) total · \(Int(store.preferences.litres)) L · \(String(format: "%.1f", trip.distance / 1000)) km · \(Int(ceil(trip.duration / 60))) min \(store.mode == .route ? "extra" : "ida y vuelta")")
-                    .font(.subheadline).accessibilityIdentifier("station.selected.trip")
-                if let recommendation = store.ranked.first, let base = store.trips[recommendation.id] {
-                    let diff = base.cost.totalInCents - trip.cost.totalInCents
-                    Text(station.id == recommendation.id ? "Es la recomendada" : diff > 0 ? "Ahorras \(money(Double(diff) / 100)) frente a \(recommendation.name)" : diff < 0 ? "Cuesta \(money(Double(-diff) / 100)) más que \(recommendation.name)" : "Mismo coste que \(recommendation.name)")
-                        .font(.caption).accessibilityIdentifier("station.selected.comparison")
-                } else { Text("Sin recomendación automática para comparar.").font(.caption) }
-                if let faster = store.reference, faster.id != station.id, faster.id != store.ranked.first?.id, let fastTrip = store.trips[faster.id] {
-                    let difference = trip.cost.totalInCents - fastTrip.cost.totalInCents
-                    Text("Frente a la opción más rápida (\(faster.name)): \(difference > 0 ? "cuesta \(money(Double(difference) / 100)) más" : difference < 0 ? "ahorras \(money(Double(-difference) / 100))" : "mismo coste").")
-                        .font(.caption2).foregroundStyle(Color.fuelMuted)
-                }
-            } else { Text(store.routeMessage(for: station)).font(.caption).accessibilityIdentifier("station.selected.state") }
-            HStack { if store.routeStates[station.id] == .pending { ProgressView() }; Spacer(); Button("Navegar a esta estación ↗") { store.navigate(station) }.accessibilityIdentifier("station.selected.navigate") }
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Color.fuelPanel).clipShape(RoundedRectangle(cornerRadius: 18))
-    }
     private var map: some View {
-        Map(position: $position) {
-            if let origin = store.origin { Annotation(store.originName, coordinate: origin) { Image(systemName: "location.circle.fill").foregroundStyle(.blue).font(.title) } }
-            if let destination = store.destination { Marker(destination.name ?? "Destino", coordinate: destination.placemark.coordinate).tint(Color.fuelCoral) }
-            ForEach(store.stations) { station in Annotation(station.name, coordinate: station.coordinate) { Button { store.select(station) } label: { Text(store.fresh ? station.price : "—").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(Color.fuelCanvas).padding(8).background(store.selected?.id == station.id ? Color.fuelMint : Color.white).clipShape(RoundedRectangle(cornerRadius: 9)) }.accessibilityLabel("Seleccionar \(station.name)").accessibilityIdentifier("station.pin.\(station.id)").accessibilityValue(store.fresh ? station.price : "—").accessibilityAddTraits(store.selected?.id == station.id ? .isSelected : []) } }
-            if let id = store.selected?.id, let trip = store.trips[id] { ForEach(Array(trip.routes.enumerated()), id: \.offset) { _, route in MapPolyline(route).stroke(Color.fuelCoral, lineWidth: 4) } }
-        }.mapControls { MapCompass() }.frame(height: 270).clipShape(RoundedRectangle(cornerRadius: 20)).accessibilityIdentifier("station.map")
+        MapReader { proxy in
+            let _ = mapCameraRevision
+            ZStack(alignment: .topLeading) {
+                Map(position: $position) {
+                    if let origin = store.origin { Annotation(store.originName, coordinate: origin) { Image(systemName: "location.circle.fill").foregroundStyle(.blue).font(.title) } }
+                    if let destination = store.destination { Marker(destination.name ?? "Destino", coordinate: destination.placemark.coordinate).tint(Color.fuelCoral) }
+                    ForEach(store.stations.filter { $0.id != store.ranked.first?.id }) { station in
+                        Annotation(station.name, coordinate: station.coordinate) {
+                            Button { store.select(station) } label: {
+                                Text(store.fresh ? station.price : "—").font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color.fuelCanvas).padding(8)
+                                    .background(store.selected?.id == station.id ? Color.fuelMint : Color.white)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                            }
+                            .accessibilityLabel("Seleccionar \(station.name)")
+                            .accessibilityIdentifier("station.pin.\(station.id)")
+                            .accessibilityValue(store.fresh ? station.price : "—")
+                            .accessibilityAddTraits(store.selected?.id == station.id ? .isSelected : [])
+                        }
+                    }
+                    if let recommended = store.ranked.first,
+                       proxy.convert(recommended.coordinate, to: .named("fuelpilot-map-space")) == nil {
+                        Annotation(recommended.name, coordinate: recommended.coordinate) {
+                            recommendedPin(recommended)
+                        }
+                    }
+                    if let id = store.selected?.id, let trip = store.trips[id] { ForEach(Array(trip.routes.enumerated()), id: \.offset) { _, route in MapPolyline(route).stroke(Color.fuelCoral, lineWidth: 4) } }
+                }
+                .mapControls { MapCompass() }
+                .accessibilityIdentifier("station.map")
+                .onMapCameraChange(frequency: .continuous) { _ in mapCameraRevision &+= 1 }
+                if let recommended = store.ranked.first,
+                   let point = proxy.convert(recommended.coordinate, to: .named("fuelpilot-map-space")) {
+                    recommendedPin(recommended)
+                        .position(point).zIndex(10)
+                }
+            }
+            .coordinateSpace(name: "fuelpilot-map-space")
+            .frame(height: 270)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+        }
     }
-    private func stationRow(_ station: FuelStation, cached: Bool) -> some View {
+    private func recommendedPin(_ station: FuelStation) -> some View {
+        Button { store.select(station) } label: {
+            Text(store.fresh ? station.price : "—").font(.system(size: 11, weight: .heavy, design: .monospaced))
+                .foregroundStyle(Color.fuelCanvas).padding(10).background(Color.fuelCoral)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Estación recomendada: \(station.name)")
+        .accessibilityIdentifier("station.pin.\(station.id)")
+        .accessibilityValue(store.fresh ? station.price : "—")
+        .accessibilityAddTraits(store.selected?.id == station.id ? .isSelected : [])
+    }
+    private func stationRow(_ station: FuelStation, cached: Bool, inSaved: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) { VStack(alignment: .leading, spacing: 5) { Text(station.name).font(.subheadline.bold()); Text(station.address).font(.caption2).foregroundStyle(Color.fuelMuted) }; Spacer(); Text(!cached && store.fresh ? station.price : "—").font(.system(.subheadline, design: .monospaced)).accessibilityIdentifier("station.row.price.\(station.id)") }
+            HStack(alignment: .top) { VStack(alignment: .leading, spacing: 5) { Text(station.name).font(.subheadline.bold()).accessibilityIdentifier("station.row.name.\(station.id)"); Text(station.address).font(.caption2).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.row.address.\(station.id)") }; Spacer(); Text(!cached && store.fresh ? station.price : "—").font(.system(.subheadline, design: .monospaced)).accessibilityIdentifier("station.row.price.\(station.id)") }
             let distanceLabel = station.distanceKm.map { distance in
                 "\(String(format: "%.1f", distance)) km \(store.mode == .route ? "de la ruta" : "en línea recta") · "
             } ?? ""
-            Text(cached ? "Consulta su zona para actualizar el precio" : "\(distanceLabel)\(station.membersOnly ? "Requiere membresía · " : "")último cambio: \(station.reportedAt)").font(.system(size: 10)).foregroundStyle(Color.fuelMuted)
-            if !cached, store.tab == .search, store.selectedDetailExpanded, store.selected?.id == station.id { selectedStationDetail(station) }
-            HStack { Button(cached ? "Buscar en esta zona" : "Seleccionar") { if cached { applyOrigin(station.coordinate, name: station.name); store.tab = .search } else { store.select(station) } }.font(.caption).accessibilityIdentifier("station.select.\(station.id)").accessibilityValue(store.selected?.id == station.id && !cached ? "Seleccionada" : ""); Spacer(); saveButton(station); Button("Navegar ↗") { store.navigate(station) }.font(.caption).foregroundStyle(Color.fuelCoral).accessibilityIdentifier("station.row.navigate.\(station.id)") }
+            let reported = FuelDisplay.reportedDate(station.reportedAt)
+            Text(cached ? "Consulta su zona para actualizar el precio" : "\(distanceLabel)\(station.membersOnly ? "Requiere membresía · " : "")último cambio: \(reported ?? "fecha no disponible")")
+                .font(.caption2).foregroundStyle(Color.fuelMuted)
+                .accessibilityIdentifier("station.row.reported.\(station.id)")
+            if !cached, store.fresh {
+                if let trip = store.trips[station.id] {
+                    Text("Total estimado: \(money(Double(trip.cost.totalInCents) / 100))")
+                        .font(.caption.bold()).accessibilityIdentifier("station.row.total.\(station.id)")
+                    if trip.exceedsDetourLimit {
+                        Text("No elegible · supera el límite de desvío.").font(.caption2).foregroundStyle(Color.fuelCoral)
+                            .accessibilityIdentifier("station.row.route-state.\(station.id)")
+                    } else {
+                        Text("\(Int(ceil(trip.duration / 60))) min \(store.mode == .route ? "extra" : "ida y vuelta") · \(String(format: "%.1f", trip.distance / 1000)) km")
+                            .font(.caption2).foregroundStyle(Color.fuelMuted).accessibilityIdentifier("station.row.route-state.\(station.id)")
+                        if store.selected?.id == station.id,
+                           let reference = store.comparisonReference(for: station),
+                           let difference = store.comparisonDifferenceCents(for: station, reference: reference) {
+                            let amount = money(Double(abs(difference)) / 100)
+                            Text(difference > 0 ? "Ahorras \(amount) frente a \(reference.name)" : difference < 0 ? "Cuesta \(amount) más que \(reference.name)" : "Mismo costo que \(reference.name)")
+                                .font(.caption2).accessibilityIdentifier("station.selected.comparison")
+                        }
+                    }
+                } else if store.routeStates[station.id] == .unavailable {
+                    Text("Ruta no disponible · no se calculó el total.").font(.caption2).foregroundStyle(Color.fuelMuted)
+                        .accessibilityIdentifier("station.row.route-state.\(station.id)")
+                } else if store.routeStates[station.id] == .pending {
+                    Text("Calculando costo total…").font(.caption2).foregroundStyle(Color.fuelMuted)
+                        .accessibilityIdentifier("station.row.route-state.\(station.id)")
+                } else {
+                    Text("Sin evaluar · no hay total calculado.").font(.caption2).foregroundStyle(Color.fuelMuted)
+                        .accessibilityIdentifier("station.row.route-state.\(station.id)")
+                }
+            }
+            HStack {
+                let selected = !cached && store.selected?.id == station.id
+                Button(cached ? "Buscar en esta zona" : selected ? "Seleccionada" : "Seleccionar") {
+                    if cached { applyOrigin(station.coordinate, name: station.name); store.tab = .search }
+                    else { store.select(station) }
+                }
+                .font(.caption)
+                .accessibilityIdentifier("station.select.\(station.id)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                Spacer()
+                saveButton(station)
+                if inSaved || store.calculating || store.ranked.first?.id != station.id {
+                    Button("Navegar ↗") { store.navigate(station) }
+                        .font(.caption).foregroundStyle(Color.fuelCoral)
+                        .accessibilityIdentifier("station.row.navigate.\(station.id)")
+                        .accessibilityValue(store.debugLastMapPayload)
+                }
+            }
+            if inSaved {
+                Divider()
+                stationAlerts(station)
+            }
         }.padding(14).background(Color.fuelPanel).clipShape(RoundedRectangle(cornerRadius: 15)).overlay(RoundedRectangle(cornerRadius: 15).stroke(store.selected?.id == station.id ? Color.fuelMint.opacity(0.5) : Color.clear))
     }
     private func saveButton(_ station: FuelStation) -> some View {
         let saved = store.saved.contains { $0.id == station.id }
-        return Button { store.toggleSaved(station) } label: { Image(systemName: saved ? "heart.fill" : "heart").frame(width: 44, height: 44) }.accessibilityLabel(saved ? "Quitar de guardadas" : "Guardar estación")
+        return Button { store.toggleSaved(station) } label: { Image(systemName: saved ? "heart.fill" : "heart").frame(width: 44, height: 44) }.accessibilityLabel(saved ? "Quitar de guardadas" : "Guardar estación").accessibilityIdentifier("station.save.\(station.id)")
     }
     private var routePage: some View {
         NavigationStack { ScrollView { VStack(alignment: .leading, spacing: 20) {
             Text("¿A dónde vas?").font(.largeTitle.bold()); Text(store.originName).foregroundStyle(Color.fuelMuted)
-            Button { placePurpose = .destination } label: { Label(store.destination?.name ?? "Buscar destino", systemImage: "magnifyingglass") }.buttonStyle(.borderedProminent).foregroundStyle(Color.fuelCanvas)
-            Text("Compara el coste de repostar en tu trayecto. Se calcula la ruta directa y el recorrido pasando por cada estación.").font(.subheadline).foregroundStyle(Color.fuelMuted)
+            Button { placePurpose = .destination } label: { Label(store.destination?.name ?? "Buscar destino", systemImage: "magnifyingglass") }.buttonStyle(.bordered)
+            Text("Compara el costo de repostar en tu trayecto. Se calcula la ruta directa y el recorrido pasando por cada estación.").font(.subheadline).foregroundStyle(Color.fuelMuted)
             if let destination = store.destination {
-                Button("Comparar estaciones en esta ruta") { if store.mode != .route { store.mode = .route } else { store.refresh() }; store.requestRouteComparison(); store.tab = .search }.accessibilityIdentifier("route.compare")
+                Button {
+                    if store.mode != .route { store.mode = .route } else { store.refresh() }
+                    store.requestRouteComparison()
+                    store.tab = .search
+                } label: {
+                    Label("Comparar", systemImage: "arrow.triangle.branch")
+                        .bold().frame(maxWidth: .infinity, minHeight: 30)
+                }
+                .buttonStyle(.borderedProminent)
+                .foregroundStyle(Color.fuelCanvas)
+                .accessibilityIdentifier("route.compare")
                 Button(store.currentRouteIsFavorite ? "Ruta guardada ✓" : "Guardar ruta") { store.saveCurrentRoute() }.accessibilityIdentifier("route.save")
                 if let message = store.routeLibraryMessage { Text(message).font(.caption).foregroundStyle(Color.fuelMint).accessibilityIdentifier("route.library.confirmation") }
                 Button("Navegar al destino final") { destination.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving]) }
@@ -206,7 +327,7 @@ struct ContentView: View {
             if store.recentRoutes.isEmpty { Text("Aún no hay búsquedas guardadas.").font(.caption).foregroundStyle(Color.fuelMuted) }
             ForEach(store.recentRoutes) { route in
                 HStack {
-                    Button { reopen(route) } label: { VStack(alignment: .leading) { Text(route.destinationName); Text("Desde \(originLabel(route)) · \(route.lastSearchedAt.formatted(date: .abbreviated, time: .shortened))").font(.caption2).foregroundStyle(Color.fuelMuted) } }.accessibilityIdentifier("route.recent.\(route.identityKey)")
+                    Button { reopen(route) } label: { VStack(alignment: .leading) { Text(route.destinationName); Text("Desde \(originLabel(route)) · \(FuelDisplay.date(route.lastSearchedAt))").font(.caption2).foregroundStyle(Color.fuelMuted) } }.accessibilityIdentifier("route.recent.\(route.identityKey)")
                     Spacer(); if store.favoriteRoutes.contains(where: { $0.identityKey == route.identityKey }) { Button("Quitar de favoritos") { store.removeFavoriteRoute(route) }.accessibilityIdentifier("route.favorite.remove.\(route.identityKey)") } else { Button("Guardar") { store.toggleFavoriteRoute(route) }.accessibilityIdentifier("route.favorite.add.\(route.identityKey)") }; Button("Eliminar", role: .destructive) { store.deleteRecentRoute(route) }.accessibilityIdentifier("route.delete-recent.\(route.identityKey)")
                 }
             }
@@ -231,25 +352,38 @@ struct ContentView: View {
             if store.saved.isEmpty { ContentUnavailableView("Tus paradas favoritas", systemImage: "heart", description: Text("Guarda una estación desde la búsqueda.")) }
             ForEach(store.saved) { station in
                 let current = store.stations.first { $0.id == station.id }
-                VStack(alignment: .leading, spacing: 8) {
-                    stationRow(current ?? station, cached: current == nil)
-                    ForEach(priceAlerts.rules.filter { $0.station.id == station.id }) { rule in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("\(rule.fuel): avisar a \(PriceAlertService.priceText(rule.targetTenths)) c/L o menos").font(.caption.bold())
-                                if let price = rule.lastPriceTenths, let date = rule.lastPriceAt {
-                                    Text("Último precio válido: \(PriceAlertService.priceText(price)) c/L · \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption2).foregroundStyle(Color.fuelMuted)
-                                } else { Text("Aún sin precio válido").font(.caption2).foregroundStyle(Color.fuelMuted) }
-                            }
-                            Spacer()
-                            Button("Editar") { beginAlert(station, fuel: rule.fuel, target: PriceAlertService.priceText(rule.targetTenths), editing: true) }.accessibilityIdentifier("price-alert.edit.\(station.id).\(rule.fuel)")
-                            Button("Eliminar", role: .destructive) { priceAlerts.remove(stationID: station.id, fuel: rule.fuel) }.accessibilityIdentifier("price-alert.remove.\(station.id).\(rule.fuel)")
-                        }.padding(.horizontal, 12)
-                    }
-                    Button { beginAlert(station, fuel: store.preferences.fuel.rawValue, target: "") } label: { Label("Añadir aviso", systemImage: "bell.badge") }.font(.caption).accessibilityIdentifier("price-alert.add.\(station.id).\(store.preferences.fuel.rawValue)")
-                }
+                stationRow(current ?? station, cached: current == nil, inSaved: true)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("saved.station.\(station.id)")
             }
-        }.padding(20) }.background(Color.fuelCanvas).navigationTitle("Guardadas") }
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading) }
+            .background(Color.fuelCanvas).navigationTitle("Guardadas")
+        }
+    }
+    @ViewBuilder private func stationAlerts(_ station: FuelStation) -> some View {
+        ForEach(priceAlerts.rules.filter { $0.station.id == station.id }) { rule in
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(FuelType(rawValue: rule.fuel)?.title ?? rule.fuel) · Avisar a \(FuelDisplay.litrePrice(Double(rule.targetTenths) / 1000)) o menos")
+                    .font(.caption.bold())
+                if let price = rule.lastPriceTenths, let date = rule.lastPriceAt {
+                    Text("Último precio válido: \(FuelDisplay.litrePrice(Double(price) / 1000)) · \(FuelDisplay.date(date))")
+                        .font(.caption2).foregroundStyle(Color.fuelMuted)
+                } else {
+                    Text("Aún sin precio válido").font(.caption2).foregroundStyle(Color.fuelMuted)
+                }
+                HStack {
+                    Button("Editar") { beginAlert(station, fuel: rule.fuel, target: FuelDisplay.alertInput(rule.targetTenths), editing: true) }
+                        .accessibilityIdentifier("price-alert.edit.\(station.id).\(rule.fuel)")
+                    Button("Eliminar", role: .destructive) { priceAlerts.remove(stationID: station.id, fuel: rule.fuel) }
+                        .accessibilityIdentifier("price-alert.remove.\(station.id).\(rule.fuel)")
+                }.font(.caption).buttonStyle(.bordered)
+            }
+        }
+        Button { beginAlert(station, fuel: store.preferences.fuel.rawValue, target: "") } label: {
+            Label("Añadir aviso", systemImage: "bell.badge")
+        }
+        .font(.caption).buttonStyle(.bordered)
+        .accessibilityIdentifier("price-alert.add.\(station.id).\(store.preferences.fuel.rawValue)")
     }
     private var priceAlertEditor: some View {
         NavigationStack {
@@ -257,8 +391,8 @@ struct ContentView: View {
                 if let alertStation { Section("Estación") { Text(alertStation.name); Text(alertStation.address).font(.caption) } }
                 Section("Precio objetivo") {
                     Picker("Combustible", selection: $alertFuel) { ForEach(FuelType.allCases) { Text($0.title).tag($0.rawValue) } }.disabled(editingAlert)
-                    TextField("Ej. 175,0", text: $alertTarget).keyboardType(.decimalPad).accessibilityIdentifier("price-alert.target")
-                    Text("Precio en centavos por litro. Usa coma o punto decimal.").font(.caption)
+                    TextField("Ej. 1.750", text: $alertTarget).keyboardType(.decimalPad).accessibilityIdentifier("price-alert.target")
+                    Text("Precio en dólares australianos por litro. Usa hasta tres decimales.").font(.caption)
                     if let station = alertStation, !editingAlert, priceAlerts.rule(stationID: station.id, fuel: alertFuel) != nil { Text("Ya existe un aviso para este combustible. Elige otro o edita el aviso guardado.").font(.caption).foregroundStyle(.orange) }
                 }
             }
@@ -271,12 +405,13 @@ struct ContentView: View {
     }
     private var parsedTargetTenths: Int? {
         let normalized = alertTarget.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
-        guard normalized.range(of: #"^[0-9]+(?:\.[0-9])?$"#, options: .regularExpression) != nil else { return nil }
+        guard normalized.range(of: #"^[0-9]+(?:\.[0-9]{1,3})?$"#, options: .regularExpression) != nil else { return nil }
         let parts = normalized.split(separator: ".", omittingEmptySubsequences: false)
         guard let whole = Int(parts[0]) else { return nil }
-        let (baseTenths, overflow) = whole.multipliedReportingOverflow(by: 10)
+        let (baseTenths, overflow) = whole.multipliedReportingOverflow(by: 1000)
         guard !overflow else { return nil }
-        let fraction = parts.count == 2 ? Int(parts[1]) ?? 0 : 0
+        let decimals = parts.count == 2 ? String(parts[1]) : ""
+        let fraction = Int(decimals.padding(toLength: 3, withPad: "0", startingAt: 0)) ?? 0
         let (tenths, additionOverflow) = baseTenths.addingReportingOverflow(fraction)
         guard !additionOverflow, tenths > 0 else { return nil }
         return tenths
@@ -298,7 +433,7 @@ struct ContentView: View {
     private var profile: some View {
         NavigationStack {
             Form {
-                Section("Tu vehículo") {
+                Section("Preferencias") {
                     Stepper("Carga: \(Int(vehicleDraft.litres)) L", value: $vehicleDraft.litres, in: 1...200)
                     Stepper("Consumo: \(String(format: "%.1f", vehicleDraft.consumption)) L/100 km", value: $vehicleDraft.consumption, in: 1...40, step: 0.1)
                     Stepper("Radio: \(Int(vehicleDraft.radius)) km", value: $vehicleDraft.radius, in: 1...50)
@@ -307,12 +442,11 @@ struct ContentView: View {
                     Button("Guardar preferencias") {
                         if store.savePreferences(vehicleDraft) { store.tab = .search }
                     }
-                }
+                }.listRowBackground(Color.fuelPanel)
                 Section("Servicio de precios") {
-                    Label("Conexión segura del dispositivo", systemImage: "checkmark.shield")
-                    Text(store.message).font(.caption).foregroundStyle(.secondary)
-                    Text("FuelPilot valida esta instalación con Apple App Attest. No usa ChatGPT Sites ni pide una cuenta. Las credenciales de FuelCheck se mantienen solo en el servidor.").font(.caption)
-                }
+                    Label("Precios de FuelCheck", systemImage: "fuelpump")
+                    Text(store.userMessage).font(.caption).foregroundStyle(.secondary)
+                }.listRowBackground(Color.fuelPanel)
                 Section("Historial automático") {
                     Text("Se registra cada vez que abres una estación en Apple Maps. No confirma que hayas viajado o cargado combustible.").font(.caption)
                     if let error = store.journalError { Text(error).font(.caption).foregroundStyle(.red) }
@@ -322,25 +456,34 @@ struct ContentView: View {
                         ForEach(store.navigationHistory.prefix(10)) { entry in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(entry.stationName)
-                                Text(entry.recordedAt, style: .date).font(.caption).foregroundStyle(.secondary)
-                                if let saving = entry.savingAUD { Text("Diferencia estimada: \(money(saving)) · referencia: \(entry.referenceName ?? "—")").font(.caption) }
-                                else { Text("Comparación no disponible al navegar").font(.caption).foregroundStyle(.secondary) }
+                                Text(FuelDisplay.date(entry.recordedAt)).font(.caption).foregroundStyle(Color.fuelMuted)
+                                    .accessibilityIdentifier("history.recorded-at")
+                                if let saving = entry.savingAUD { Text("Diferencia estimada frente a \(entry.referenceName ?? "otra estación"): \(money(saving))").font(.caption) }
+                                else if ["not_calculated", "pending", "unavailable"].contains(entry.routeState) { Text("La ruta no se había calculado al abrir Maps; no se guardó una diferencia estimada.").font(.caption).foregroundStyle(.secondary) }
+                                else if entry.routeState == "no_current_price" { Text("El precio no estaba actualizado al abrir Maps.").font(.caption).foregroundStyle(.secondary) }
+                                else if entry.routeState == "exceedsDetourLimit" { Text("El desvío superaba el límite; no se guardó una comparación.").font(.caption).foregroundStyle(.secondary) }
+                                else if entry.totalAUD != nil && entry.referenceName == nil { Text("No había otra estación elegible para comparar al abrir Maps.").font(.caption).foregroundStyle(.secondary) }
+                                else { Text("No había datos suficientes para una comparación al abrir Maps.").font(.caption).foregroundStyle(.secondary) }
                             }
                         }
                     }
-                }
+                }.listRowBackground(Color.fuelPanel)
                 Section("Datos y privacidad") {
                     Link("Fuente: FuelCheck NSW/ACT", destination: URL(string: "https://www.fuelcheck.nsw.gov.au/app")!)
                     Text("Preferencias, guardadas e historial de navegaciones quedan en este dispositivo. El historial incluye estación y cálculos disponibles, no rastrea tu ubicación. El servicio recibe tu zona para buscar precios. Apple Maps procesa las rutas.").font(.caption)
                     Text("Confirma el precio en el surtidor y elige tu parada antes de conducir. CarPlay propio requiere aprobación de Apple.").font(.caption)
                 }
-            }.navigationTitle("Tu vehículo")
+                .listRowBackground(Color.fuelPanel)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.fuelCanvas)
+            .navigationTitle("Tu vehículo")
         }
     }
     private var sourceNote: some View {
-        VStack(spacing: 8) { Link("Fuente: FuelCheck NSW / ACT ↗", destination: URL(string: "https://www.fuelcheck.nsw.gov.au/app")!); if let date = store.snapshot?.retrievalDate { Text("Consultado \(date.formatted(date: .abbreviated, time: .shortened))\(store.fresh ? "" : " · SIN ACTUALIZAR")") }; Text("Elige tu parada antes de conducir.") }.font(.caption2).foregroundStyle(Color.fuelMuted).frame(maxWidth: .infinity).padding(.vertical)
+        VStack(spacing: 8) { Link("Fuente: FuelCheck NSW / ACT ↗", destination: URL(string: "https://www.fuelcheck.nsw.gov.au/app")!); if let date = store.snapshot?.retrievalDate { Text("Consultado \(FuelDisplay.date(date))\(store.fresh ? "" : " · SIN ACTUALIZAR")") }; Text("Elige tu parada antes de conducir.") }.font(.caption2).foregroundStyle(Color.fuelMuted).frame(maxWidth: .infinity).padding(.vertical)
     }
-    private func money(_ n: Double) -> String { n.formatted(.currency(code: "AUD")) }
+    private func money(_ n: Double) -> String { n.formatted(.currency(code: "AUD").locale(Locale(identifier: "en_AU"))) }
 }
 private struct JournalCSVDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.commaSeparatedText] }

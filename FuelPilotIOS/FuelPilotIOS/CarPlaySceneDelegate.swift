@@ -21,7 +21,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             item.handler = { [weak self] _, completion in self?.store.navigate(station); completion() }
             return item
         }
-        if items.isEmpty { let item = CPListItem(text: "Abre FuelPilot en el iPhone", detailText: store.message); item.isEnabled = false; items = [item] }
+        if items.isEmpty { let item = CPListItem(text: "Abre FuelPilot en el iPhone", detailText: store.userMessage); item.isEnabled = false; items = [item] }
         let section = CPListSection(items: items, header: store.fresh ? "FuelCheck · \(store.originName)" : "Sin precios actualizados", sectionIndexTitle: nil)
         controller?.setRootTemplate(CPListTemplate(title: "FuelPilot", sections: [section]), animated: false, completion: nil)
     }

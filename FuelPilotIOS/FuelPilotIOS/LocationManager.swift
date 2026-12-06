@@ -13,6 +13,7 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
     private var timeout: Task<Void, Never>?
     #if DEBUG
     private let fixtureLocationDenied = ProcessInfo.processInfo.environment["FUELPILOT_FIXTURE_LOCATION_DENIED"] == "1"
+    private let fixtureOrigin = ProcessInfo.processInfo.environment["FUELPILOT_FIXTURE_ORIGIN"] == "1"
     #endif
 
     override init() {
@@ -21,6 +22,10 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
         super.init()
         #if DEBUG
         if fixtureLocationDenied { authorizationStatus = .denied }
+        if fixtureOrigin, !fixtureLocationDenied {
+            location = CLLocation(latitude: -35.2809, longitude: 149.13)
+            authorizationStatus = .authorizedWhenInUse
+        }
         #endif
     }
 
@@ -39,6 +44,12 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
         cancel(); lastError = nil; location = nil
         #if DEBUG
         if fixtureLocationDenied { authorizationStatus = .denied; lastError = "Ubicación no autorizada."; return }
+        if fixtureOrigin {
+            location = CLLocation(latitude: -35.2809, longitude: 149.13)
+            authorizationStatus = .authorizedWhenInUse
+            waiting = false
+            return
+        }
         #endif
         let request = CLLocationManager(); manager = request
         request.delegate = self; request.desiredAccuracy = kCLLocationAccuracyBest

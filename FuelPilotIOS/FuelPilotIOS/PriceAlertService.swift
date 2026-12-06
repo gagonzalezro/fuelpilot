@@ -83,7 +83,7 @@ final class PriceAlertService: ObservableObject {
             }
         }
         guard let serviceURL = FuelPilotStore.shared.alertServiceURL else {
-            status = "Servicio de precios no configurado."
+            status = "No se pudieron revisar los precios. Intenta de nuevo."
             return
         }
         await refreshPermissionStatus()
@@ -168,7 +168,7 @@ final class PriceAlertService: ObservableObject {
         }
         let content = UNMutableNotificationContent()
         content.title = rule.station.name
-        content.body = "\(rule.fuel) a \(Self.priceText(priceTenths)) c/L o menos."
+        content.body = "\(FuelType(rawValue: rule.fuel)?.title ?? rule.fuel) a \(FuelDisplay.litrePrice(Double(priceTenths) / 1000)) o menos."
         content.sound = .default
         content.userInfo = ["tab": "saved"]
         let request = UNNotificationRequest(identifier: rule.id, content: content, trigger: nil)
@@ -194,8 +194,6 @@ final class PriceAlertService: ObservableObject {
     private func persist() {
         if let data = try? JSONEncoder().encode(rules) { defaults.set(data, forKey: key) }
     }
-
-    static func priceText(_ tenths: Int) -> String { String(format: "%.1f", Double(tenths) / 10) }
 }
 
 @MainActor
