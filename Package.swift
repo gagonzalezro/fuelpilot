@@ -10,7 +10,7 @@ let package = Package(
             path: "FuelPilotIOS/FuelPilotIOS",
             exclude: [
                 "AppAttest.entitlements", "AppAttestation.swift", "CarPlaySceneDelegate.swift",
-                "ContentView.swift", "Entitlements.plist", "FuelPilotIOSApp.swift", "PriceAlertService.swift",
+                "RouteStopsView.swift", "ContentView.swift", "Entitlements.plist", "FuelPilotIOSApp.swift", "PriceAlertService.swift",
                 "FuelPilotModels.swift", "FuelPilotShortcuts.swift", "Info-CarPlay.plist",
                 "Info.plist", "LocationManager.swift",
             ],

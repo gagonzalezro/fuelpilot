@@ -9,7 +9,33 @@ enum FuelType: String, CaseIterable, Codable, Identifiable {
     var title: String { switch self { case .u91: "U91"; case .e10: "E10"; case .u95: "U95"; case .u98: "U98"; case .diesel: "Diésel" } }
 }
 enum SearchMode: String, CaseIterable { case nearby = "Cerca de mí", route = "En mi ruta" }
-enum AppTab: String, CaseIterable { case search = "Buscar", route = "Mi ruta", saved = "Guardadas", profile = "Vehículo" }
+enum AppTab: String, CaseIterable { case search = "Buscar", route = "Mi ruta", saved = "Guardadas", profile = "Vehículo", stops = "Paradas" }
+struct DailyFuelPrice: Codable {
+    struct StationGrade: Hashable {
+        let id: String
+        let fuel: String
+    }
+
+    let stationID: String
+    let fuel: String
+    let observedAt: Date
+    let priceCents: Double
+
+    var stationGrade: StationGrade { StationGrade(id: stationID, fuel: fuel) }
+
+    static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Australia/Sydney")!
+        return calendar
+    }
+
+    static func window(endingAt date: Date) -> [Date] {
+        let marketCalendar = calendar
+        let today = marketCalendar.startOfDay(for: date)
+        return (-6...0).compactMap { marketCalendar.date(byAdding: .day, value: $0, to: today) }
+    }
+}
+
 struct FuelStation: Identifiable, Codable, Equatable {
     let id: String
     let name: String
@@ -26,7 +52,41 @@ struct FuelStation: Identifiable, Codable, Equatable {
     var mapItem: MKMapItem { let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate)); item.name = name; return item }
     var price: String { FuelDisplay.litrePrice(priceCents / 100, includesUnit: false) }
 }
+struct ActiveFuelTrip: Codable, Identifiable {
+    static let storageKey = "active-fuel-trip.v1"
+
+    let id: UUID
+    let station: FuelStation
+    let destinationName: String
+    let destinationLatitude: Double
+    let destinationLongitude: Double
+    let priceConsultedAt: Date?
+
+    var destination: MKMapItem {
+        let coordinate = CLLocationCoordinate2D(latitude: destinationLatitude, longitude: destinationLongitude)
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        item.name = destinationName
+        return item
+    }
+}
+
 enum FuelDisplay {
+    static func money(_ dollars: Double) -> String {
+        dollars.formatted(.currency(code: "AUD").locale(Locale(identifier: "en_AU")))
+    }
+
+    static func comparison(difference: Int, reference: String) -> String {
+        let amount = money(Double(abs(difference)) / 100)
+        if difference > 0 { return "Ahorras \(amount) frente a \(reference)" }
+        if difference < 0 { return "Cuesta \(amount) más que \(reference)" }
+        return "Mismo costo que \(reference)"
+    }
+
+    static func centsPerLitre(_ cents: Double) -> String {
+        guard cents.isFinite, cents > 0 else { return "Sin precio" }
+        return cents.formatted(.number.precision(.fractionLength(1...2))) + " ¢/L"
+    }
+
     private static let marketTimeZone = TimeZone(identifier: "Australia/Sydney")!
     private static let displayDate = dateFormatter("dd/MM/yyyy HH:mm")
     private static let providerDates = [
@@ -51,10 +111,13 @@ enum FuelDisplay {
 
     static func date(_ date: Date) -> String { displayDate.string(from: date) }
 
-    static func reportedDate(_ value: String) -> String? {
-        let timestamp = fractionalISODate.date(from: value) ?? isoDate.date(from: value)
+    static func reportedTimestamp(_ value: String) -> Date? {
+        return fractionalISODate.date(from: value) ?? isoDate.date(from: value)
             ?? providerDates.lazy.compactMap { $0.date(from: value) }.first
-        return timestamp.map(date)
+    }
+
+    static func reportedDate(_ value: String) -> String? {
+        reportedTimestamp(value).map(date)
     }
 
     static func alertInput(_ thousandths: Int) -> String {
@@ -76,13 +139,19 @@ struct FuelSnapshot: Codable {
     var stale: Bool
     let warning: String?
     let total: Int
+    private static let fractionalDateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let dateFormatter = ISO8601DateFormatter()
+
     var retrievalDate: Date? {
-        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: fetchedAt) ?? ISO8601DateFormatter().date(from: fetchedAt)
+        Self.fractionalDateFormatter.date(from: fetchedAt) ?? Self.dateFormatter.date(from: fetchedAt)
     }
     var isFresh: Bool { guard !stale, let d = retrievalDate else { return false }; return FuelFreshness.isUsable(retrievedAt: d, now: Date()) }
 }
-struct VehiclePreferences: Codable {
+struct VehiclePreferences: Codable, Equatable {
     var fuel: FuelType = .u91
     var litres: Double = 40
     var consumption: Double = 8
@@ -156,6 +225,15 @@ final class FuelPilotStore: ObservableObject {
     @Published private(set) var routeLibraryError: String?
     @Published private(set) var routeLibraryMessage: String?
     @Published private(set) var journalError: String?
+    private struct SavedPriceSnapshot: Codable {
+        let window: Date
+        let snapshot: FuelSnapshot
+    }
+
+    private var visiblePriceMode: SearchMode?
+    @Published private(set) var priceConnectionUnavailable = false
+    private var priceHistory: [String: [SavedPriceSnapshot]] = [:]
+    private var lastPriceAttempt: [String: Date] = [:]
     @Published private(set) var snapshot: FuelSnapshot?
     @Published private(set) var loading = false
     @Published private(set) var calculating = false
@@ -174,11 +252,23 @@ final class FuelPilotStore: ObservableObject {
     @Published private(set) var originIsGPS = false
     private(set) var originTimestamp: Date?
     @Published var destination: MKMapItem?
+    @Published private(set) var activeFuelTrip: ActiveFuelTrip?
+    @Published private(set) var activeTripError: String?
+    private var excludedRouteStationID: String?
     let serverURL: String
+    private struct RouteLegKey: Hashable {
+        let originLatitude: Double
+        let originLongitude: Double
+        let destinationLatitude: Double
+        let destinationLongitude: Double
+    }
+
+    private var routeLegCache: [RouteLegKey: (leg: StationRouteLeg, expires: ContinuousClock.Instant)] = [:]
     private let routeProvider: any StationRouteProviding
     private let mapOpener: (MKMapItem, [String: Any]) -> Void
     private let capturesMapOpens: Bool
     @Published private(set) var routeCandidates: [FuelStation] = []
+    @Published private(set) var directRoute: MKPolyline?
     @Published private(set) var corridorStations: [FuelStation] = []
     private var queryTask: Task<Void, Never>?
     private var routeTask: Task<Void, Never>?
@@ -191,6 +281,53 @@ final class FuelPilotStore: ObservableObject {
     private var debugRouteObserver: NSObjectProtocol?
     private let routeLibrary: RouteLibraryStore
     private var routeSearchPending = false
+    private static let priceTrendKey = "price-trend.v1"
+
+    func priceTrend(for station: FuelStation, now: Date = .now) -> [DailyFuelPrice?] {
+        let days = DailyFuelPrice.window(endingAt: now)
+        let matching = priceObservations().filter { $0.stationID == station.id && $0.fuel == station.fuel }
+        return days.map { day in
+            matching.first { DailyFuelPrice.calendar.isDate($0.observedAt, inSameDayAs: day) }
+        }
+    }
+
+    func recordPrice(for station: FuelStation) {
+        guard let snapshot, snapshot.isFresh, let current = snapshot.stations.first(where: {
+            $0.id == station.id && $0.fuel == station.fuel
+        }) else { return }
+        recordPrices([current], in: snapshot)
+    }
+
+    private func priceObservations() -> [DailyFuelPrice] {
+        guard let data = defaults.data(forKey: Self.priceTrendKey) else { return [] }
+        return (try? JSONDecoder().decode([DailyFuelPrice].self, from: data)) ?? []
+    }
+
+    private func recordPrices(_ stations: [FuelStation], in snapshot: FuelSnapshot) {
+        let now = Date.now
+        guard snapshot.isFresh, let observedAt = snapshot.retrievalDate, observedAt <= now,
+              let oldestDay = DailyFuelPrice.window(endingAt: now).first else { return }
+        let calendar = DailyFuelPrice.calendar
+        var observations = priceObservations().filter { oldestDay <= $0.observedAt && $0.observedAt <= now }
+        let incoming = Set(stations.map { DailyFuelPrice.StationGrade(id: $0.id, fuel: $0.fuel) })
+        var newer = Set<DailyFuelPrice.StationGrade>()
+        observations.removeAll { observation in
+            guard incoming.contains(observation.stationGrade),
+                  calendar.isDate(observation.observedAt, inSameDayAs: observedAt) else { return false }
+            if observation.observedAt > observedAt {
+                newer.insert(observation.stationGrade)
+                return false
+            }
+            return true
+        }
+        observations.append(contentsOf: stations.lazy.map {
+            DailyFuelPrice(stationID: $0.id, fuel: $0.fuel, observedAt: observedAt, priceCents: $0.priceCents)
+        }.filter { !newer.contains($0.stationGrade) })
+        let recent = observations.sorted { $0.observedAt > $1.observedAt }.prefix(3_000)
+        if let data = try? JSONEncoder().encode(Array(recent)) {
+            defaults.set(data, forKey: Self.priceTrendKey)
+        }
+    }
 
     init(defaults: UserDefaults = .standard, routeProvider: any StationRouteProviding = AppleStationRouteProvider(), mapOpener: @escaping (MKMapItem, [String: Any]) -> Void = { $0.openInMaps(launchOptions: $1) }, capturesMapOpens: Bool = false) {
         self.defaults = defaults
@@ -210,6 +347,15 @@ final class FuelPilotStore: ObservableObject {
         catch { journalError = "No se pudo leer el historial. Los datos anteriores se conservan." }
         do { let library = try routeLibrary.read(); recentRoutes = library.recents; favoriteRoutes = library.favorites }
         catch { routeLibraryError = "No se pudo leer rutas guardadas. Los datos anteriores se conservan." }
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["FUELPILOT_FIXTURE_MODE"] == "1", environment["FUELPILOT_FIXTURE_KEEP_ACTIVE_TRIP"] != "1" {
+            defaults.removeObject(forKey: ActiveFuelTrip.storageKey)
+        }
+        #endif
+        if let data = defaults.data(forKey: ActiveFuelTrip.storageKey) {
+            activeFuelTrip = try? JSONDecoder().decode(ActiveFuelTrip.self, from: data)
+        }
         let configuredURL = Self.configuredServiceURL()
         serverURL = configuredURL?.contains("$(") == false ? (configuredURL ?? "") : ""
         // Never keep an old ChatGPT Sites endpoint or any browser-session state.
@@ -217,6 +363,7 @@ final class FuelPilotStore: ObservableObject {
         #if DEBUG
         if ProcessInfo.processInfo.environment["FUELPILOT_FIXTURE_ROUTE_MODE"] == "1" {
             mode = .route
+            tab = .route
             let finalDestination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: -35.2700, longitude: 149.1500)))
             finalDestination.name = "Fixture Final Destination"
             destination = finalDestination
@@ -238,7 +385,10 @@ final class FuelPilotStore: ObservableObject {
         return (Bundle.main.object(forInfoDictionaryKey: "FuelPilotServiceURL") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    var stations: [FuelStation] { (mode == .route ? corridorStations : (snapshot?.stations ?? [])).filter { !$0.membersOnly || preferences.costco } }
+    var stations: [FuelStation] {
+        guard visiblePriceMode == mode else { return [] }
+        return (mode == .route ? corridorStations : (snapshot?.stations ?? [])).filter { !$0.membersOnly || preferences.costco }
+    }
     var displayStations: [FuelStation] {
         guard fresh else { return stations }
         let results = stations
@@ -250,9 +400,20 @@ final class FuelPilotStore: ObservableObject {
         }
         return evaluated.map { $0.0 } + results.filter { trips[$0.id] == nil }
     }
-    var fresh: Bool { snapshot?.isFresh == true }
+    var fresh: Bool { visiblePriceMode == mode && snapshot?.isFresh == true }
     var userMessage: String {
-        if loading { return "Consultando precios…" }
+        if priceConnectionUnavailable, !loading {
+            if let date = snapshot?.retrievalDate {
+                return "Sin conexión con los precios · Datos guardados del \(FuelDisplay.date(date))"
+            }
+            return "Sin conexión con los precios. Puedes consultar tus estaciones guardadas."
+        }
+        if loading {
+            if let date = snapshot?.retrievalDate {
+                return "Actualizando precios · Última consulta: \(FuelDisplay.date(date))"
+            }
+            return "Consultando precios…"
+        }
         if fresh { return "Precios actualizados." }
         if snapshot != nil { return "Precios sin actualizar. Actualiza para volver a comparar." }
         guard let origin else { return "Selecciona tu zona o usa el GPS." }
@@ -334,7 +495,7 @@ final class FuelPilotStore: ObservableObject {
             "selectedName": selected?.name ?? "",
             "selectedAddress": selected?.address ?? "",
             "originName": originName,
-            "selectedPrice": fresh ? (selected?.price ?? "—") : "—",
+            "selectedPrice": fresh ? (selected.map { FuelDisplay.centsPerLitre($0.priceCents) } ?? "—") : "—",
             "fuel": preferences.fuel.rawValue,
             "automaticIDs": automaticCandidates.map(\.id),
             "tripIDs": trips.keys.sorted(),
@@ -388,7 +549,7 @@ final class FuelPilotStore: ObservableObject {
     func expireRecommendations() {
         guard snapshot != nil, !fresh, snapshot?.stale == false else { return }
         snapshot?.stale = true
-        generation = UUID()
+        if !loading { generation = UUID() }
         selectedDetailExpanded = false
         routeTask?.cancel(); selectedRouteTask?.cancel(); selectedRouteWorkID = UUID(); pendingSelectedRouteID = nil
         trips = [:]
@@ -407,7 +568,6 @@ final class FuelPilotStore: ObservableObject {
         origin = point; originName = name; originTimestamp = gpsTimestamp; originIsGPS = gpsTimestamp != nil; refresh()
         if routeSearchPending { recordCurrentRouteSearch(); routeSearchPending = false }
     }
-    func destinationChosenByUser() { routeSearchPending = true; if origin != nil { recordCurrentRouteSearch(); routeSearchPending = false } }
     func requestRouteComparison() { routeSearchPending = true; if origin != nil { recordCurrentRouteSearch(); routeSearchPending = false } }
     func recordCurrentRouteSearch() {
         guard mode == .route, origin != nil, let destination else { return }
@@ -415,7 +575,7 @@ final class FuelPilotStore: ObservableObject {
         catch { routeLibraryError = "No se pudo guardar la búsqueda. Los datos anteriores se conservan." }
     }
     func saveCurrentRoute() {
-        guard mode == .route, origin != nil, let destination else { routeLibraryError = "Elige un origen y un destino antes de guardar la ruta."; return }
+        guard origin != nil, let destination else { routeLibraryError = "Elige un origen y un destino antes de guardar la ruta."; return }
         do {
             let route = makeSavedRoute(destination)
             if !favoriteRoutes.contains(where: { $0.identityKey == route.identityKey }) { favoriteRoutes = try routeLibrary.toggleFavorite(route) }
@@ -434,13 +594,14 @@ final class FuelPilotStore: ObservableObject {
     func deleteRecentRoute(_ route: SavedRoute) { do { recentRoutes = try routeLibrary.deleteRecent(route.identityKey); routeLibraryError = nil } catch { routeLibraryError = "No se pudo eliminar la búsqueda. Los datos anteriores se conservan." } }
     func removeFavoriteRoute(_ route: SavedRoute) { do { favoriteRoutes = try routeLibrary.removeFavorite(route.identityKey); routeLibraryError = nil } catch { routeLibraryError = "No se pudo quitar el favorito. Los datos anteriores se conservan." } }
     func openRoute(_ route: SavedRoute) -> Bool {
+        excludeRouteStation(nil)
         routeSearchPending = false
         let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: route.destinationLatitude, longitude: route.destinationLongitude))); item.name = route.destinationName; destination = item; mode = .route
         if route.originPolicy == .manual, let lat = route.originLatitude, let lon = route.originLongitude { setOrigin(CLLocationCoordinate2D(latitude: lat, longitude: lon), name: route.originName ?? "Zona seleccionada") }
         else { origin = nil; originName = "Elige una zona o usa el GPS"; originTimestamp = nil; originIsGPS = false; routeSearchPending = true; refresh() }
         if route.originPolicy == .manual { recordCurrentRouteSearch() }; return route.originPolicy == .gps
     }
-    func clearDestination() { routeSearchPending = false; destination = nil; if mode == .route { mode = .nearby }; refresh() }
+    func clearDestination() { excludeRouteStation(nil); routeSearchPending = false; destination = nil; if mode == .route { mode = .nearby }; refresh() }
     private func makeSavedRoute(_ destination: MKMapItem) -> SavedRoute {
         let coordinate = destination.placemark.coordinate
         return SavedRoute(destinationName: destination.name ?? "Destino", destinationLatitude: coordinate.latitude, destinationLongitude: coordinate.longitude, originPolicy: originIsGPS ? .gps : .manual, originName: originIsGPS ? nil : originName, originLatitude: originIsGPS ? nil : origin?.latitude, originLongitude: originIsGPS ? nil : origin?.longitude)
@@ -453,6 +614,7 @@ final class FuelPilotStore: ObservableObject {
         // Resolve by ID against the current visible snapshot. A stale row or annotation
         // must never replace current price/coordinates with its captured values.
         guard let current = stations.first(where: { $0.id == station.id }) else { return }
+        if mode == .route { recordPrice(for: current) }
         if explicit { selectedDetailExpanded = true }
         if selectedID == current.id, routeStates[current.id] == .pending { return }
         if let pendingID = pendingSelectedRouteID {
@@ -460,7 +622,7 @@ final class FuelPilotStore: ObservableObject {
             if routeStates[pendingID] == .pending { routeStates.removeValue(forKey: pendingID) }
         }
         selectedID = current.id
-        guard fresh else { return }
+        guard !loading, fresh else { return }
         if trips[current.id] != nil { return }
         // Automatic ranking already owns this in-flight candidate; let it finish
         // instead of issuing a duplicate MKDirections request.
@@ -489,58 +651,202 @@ final class FuelPilotStore: ObservableObject {
             }
         }
     }
+    private var usesSavedPriceWindows: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["FUELPILOT_PRICE_WINDOW_TEST"] != nil { return true }
+        #endif
+        return routeProvider is AppleStationRouteProvider
+    }
+
+    private func priceHistoryKey(for baseURL: URL) -> String {
+        let key = "price-windows.v1|\(baseURL.absoluteString)|\(preferences.fuel.rawValue)"
+        #if DEBUG
+        if let testID = ProcessInfo.processInfo.environment["FUELPILOT_PRICE_WINDOW_TEST"] { return key + "|" + testID }
+        #endif
+        return key
+    }
+
+    private func priceWindow(at date: Date) -> Date {
+        let calendar = DailyFuelPrice.calendar
+        let hour = calendar.component(.hour, from: date)
+        return calendar.date(bySettingHour: (hour / 8) * 8, minute: 0, second: 0, of: date) ?? date
+    }
+
+    private func savedPrices(for key: String) -> [SavedPriceSnapshot] {
+        if let history = priceHistory[key] { return history }
+        let history = defaults.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode([SavedPriceSnapshot].self, from: $0) } ?? []
+        priceHistory[key] = history
+        return history
+    }
+
+    func refreshPricesIfDue() {
+        guard usesSavedPriceWindows, !loading, origin != nil, let baseURL else { return }
+        let key = priceHistoryKey(for: baseURL)
+        let now = Date()
+        guard savedPrices(for: key).first?.window != priceWindow(at: now),
+              lastPriceAttempt[key].map({ now.timeIntervalSince($0) >= 300 }) ?? true else { return }
+        refresh()
+    }
+
+    private nonisolated static func nearbyPrices(_ statewide: FuelSnapshot, latitude: Double, longitude: Double, radius: Double) async throws -> FuelSnapshot {
+        let task = Task.detached(priority: .userInitiated) {
+            let origin = CLLocation(latitude: latitude, longitude: longitude)
+            let matches = try statewide.stations.compactMap { station -> FuelStation? in
+                try Task.checkCancellation()
+                let distance = origin.distance(from: CLLocation(latitude: station.latitude, longitude: station.longitude)) / 1_000
+                guard distance <= radius else { return nil }
+                var nearby = station
+                nearby.distanceKm = distance
+                return nearby
+            }.sorted {
+                if $0.priceCents != $1.priceCents { return $0.priceCents < $1.priceCents }
+                return ($0.distanceKm ?? .infinity) < ($1.distanceKm ?? .infinity)
+            }
+            return FuelSnapshot(stations: Array(matches.prefix(100)), fetchedAt: statewide.fetchedAt,
+                                source: statewide.source, accessMode: statewide.accessMode, stale: statewide.stale,
+                                warning: statewide.warning, total: matches.count)
+        }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
     func refresh() {
         queryTask?.cancel(); routeTask?.cancel(); let id = UUID(); generation = id
         selectedDetailExpanded = false
         let previousSelection = selectedID
-        snapshot = nil; trips = [:]; routeStates = [:]; routeCandidates = []; corridorStations = []; selectedRouteTask?.cancel(); selectedRouteWorkID = UUID(); pendingSelectedRouteID = nil; routeMessage = ""; calculating = false
-        guard let origin else { selectedID = nil; message = "Selecciona tu zona o usa el GPS."; loading = false; return }
-        guard (-44 ... -10).contains(origin.latitude), (112...154).contains(origin.longitude) else { selectedID = nil; message = "La cobertura actual es NSW/ACT. Elige una zona de Australia."; loading = false; return }
-        guard let baseURL else { selectedID = nil; message = "El servicio seguro de FuelPilot no está configurado en esta compilación."; loading = false; return }
+        let requestedMode = mode
+        if directRoute != nil { directRoute = nil }
+        trips = [:]; routeStates = [:]; routeCandidates = []; selectedRouteTask?.cancel(); selectedRouteWorkID = UUID(); pendingSelectedRouteID = nil; routeMessage = ""; calculating = false
+        guard let origin else { snapshot = nil; corridorStations = []; selectedID = nil; message = "Selecciona tu zona o usa el GPS."; loading = false; return }
+        guard (-44 ... -10).contains(origin.latitude), (112...154).contains(origin.longitude) else { snapshot = nil; corridorStations = []; selectedID = nil; message = "La cobertura actual es NSW/ACT. Elige una zona de Australia."; loading = false; return }
+        guard let baseURL else { snapshot = nil; corridorStations = []; selectedID = nil; message = "El servicio seguro de FuelPilot no está configurado en esta compilación."; loading = false; return }
         var components = URLComponents(url: baseURL.appendingPathComponent(mode == .route ? "api/stations/snapshot" : "api/stations"), resolvingAgainstBaseURL: false)!
         components.queryItems = mode == .route ? [URLQueryItem(name: "fuel", value: preferences.fuel.rawValue)] : [URLQueryItem(name: "lat", value: String(origin.latitude)), URLQueryItem(name: "lon", value: String(origin.longitude)), URLQueryItem(name: "fuel", value: preferences.fuel.rawValue), URLQueryItem(name: "radius", value: String(preferences.radius))]
         let url = components.url!; let cacheKey = url.absoluteString
-        let destinationKey = destination.map { "\($0.placemark.coordinate.latitude),\($0.placemark.coordinate.longitude)" } ?? "none"
+        let requestedFuel = preferences.fuel.rawValue
+        let radius = preferences.radius
+        let useWindows = usesSavedPriceWindows
+        let historyKey = priceHistoryKey(for: baseURL)
+        let window = priceWindow(at: Date())
+        if useWindows {
+            components = URLComponents(url: baseURL.appendingPathComponent("api/stations/snapshot"), resolvingAgainstBaseURL: false)!
+            components.queryItems = [URLQueryItem(name: "fuel", value: requestedFuel)]
+        }
+        let requestURL = components.url!
+        let destinationKey = (mode == .route ? destination : nil).map { "\($0.placemark.coordinate.latitude),\($0.placemark.coordinate.longitude)" } ?? "none"
         let routeOriginKey = mode == .route ? "|origin=\(origin.latitude),\(origin.longitude)" : ""
         let selectionContextKey = "\(cacheKey)|mode=\(mode.rawValue)\(routeOriginKey)|destination=\(destinationKey)"
-        if defaults.string(forKey: "snapshot.selection-context.v1") != selectionContextKey { selectedID = nil }
+        if defaults.string(forKey: "snapshot.selection-context.v1") != selectionContextKey {
+            snapshot = nil
+            corridorStations = []
+            selectedID = nil
+        }
         else { selectedID = previousSelection }
+        visiblePriceMode = requestedMode
+        let refreshStarted = ContinuousClock.now
         loading = true; message = "Consultando FuelCheck…"
         queryTask = Task {
             do {
-                var request = URLRequest(url: url); request.timeoutInterval = 25; request.cachePolicy = .reloadIgnoringLocalCacheData
-                request.setValue("application/json", forHTTPHeaderField: "Accept")
-                let (data, response) = try await AppAttestationClient.shared.data(for: request)
-                try Task.checkCancellation(); guard id == generation else { return }
-                guard let http = response as? HTTPURLResponse else { throw ServiceFailure("Respuesta no válida.") }
-                guard http.statusCode == 200 else {
-                    let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                    throw ServiceFailure(body?["error"] as? String ?? "FuelCheck no está disponible. Intenta de nuevo.")
+                let history = useWindows ? savedPrices(for: historyKey) : []
+                let cached = history.first
+                let recentAttempt = lastPriceAttempt[historyKey].map { Date().timeIntervalSince($0) < 300 } ?? false
+                let raw: FuelSnapshot
+                if let cached, cached.window == window || recentAttempt {
+                    raw = cached.snapshot
+                } else {
+                    if let cached, requestedMode == .nearby {
+                        let savedNearby = try await Self.nearbyPrices(cached.snapshot, latitude: origin.latitude,
+                                                                     longitude: origin.longitude, radius: radius)
+                        try Task.checkCancellation()
+                        guard id == generation, requestedMode == mode else { return }
+                        snapshot = savedNearby
+                    }
+                    if useWindows { lastPriceAttempt[historyKey] = Date() }
+                    do {
+                        var request = URLRequest(url: requestURL); request.timeoutInterval = 25; request.cachePolicy = .reloadIgnoringLocalCacheData
+                        request.setValue("application/json", forHTTPHeaderField: "Accept")
+                        let requestStarted = ContinuousClock.now
+                        let (data, response) = try await AppAttestationClient.shared.data(for: request)
+                        let responseReceived = ContinuousClock.now
+                        try Task.checkCancellation(); guard id == generation else { return }
+                        guard let http = response as? HTTPURLResponse else { throw ServiceFailure("Respuesta no válida.") }
+                        guard http.statusCode == 200 else {
+                            let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                            throw ServiceFailure(body?["error"] as? String ?? "FuelCheck no está disponible. Intenta de nuevo.")
+                        }
+                        let decodeStarted = ContinuousClock.now
+                        let fetched = try JSONDecoder().decode(FuelSnapshot.self, from: data)
+                        logger.notice("Price snapshot mode=\(self.mode.rawValue, privacy: .public) bytes=\(data.count) request=\(String(describing: requestStarted.duration(to: responseReceived)), privacy: .public) decode=\(String(describing: decodeStarted.duration(to: .now)), privacy: .public)")
+                        guard fetched.stations.allSatisfy({ $0.fuel == requestedFuel && $0.priceCents.isFinite && $0.priceCents > 0 && (-44 ... -10).contains($0.latitude) && (112...154).contains($0.longitude) && (useWindows || requestedMode == .route || $0.distanceKm != nil) }) else { throw ServiceFailure("El proveedor devolvió registros inválidos.") }
+                        priceConnectionUnavailable = false
+                        raw = fetched
+                        if useWindows, !fetched.stale {
+                            let updated = Array(([SavedPriceSnapshot(window: window, snapshot: fetched)] + history).prefix(3))
+                            priceHistory[historyKey] = updated
+                            if let data = try? JSONEncoder().encode(updated) { defaults.set(data, forKey: historyKey) }
+                        }
+                    } catch {
+                        try Task.checkCancellation()
+                        if let failure = error as? URLError {
+                            priceConnectionUnavailable = Self.isPriceConnectionFailure(failure)
+                        }
+                        guard let cached else { throw error }
+                        var fallback = cached.snapshot
+                        fallback.stale = true
+                        raw = fallback
+                        logger.error("Price window download failed; using saved prices")
+                    }
                 }
-                let result = try JSONDecoder().decode(FuelSnapshot.self, from: data)
-                guard result.stations.allSatisfy({ $0.fuel == preferences.fuel.rawValue && $0.priceCents.isFinite && $0.priceCents > 0 && (-44 ... -10).contains($0.latitude) && (112...154).contains($0.longitude) && (mode == .route || $0.distanceKm != nil) }) else { throw ServiceFailure("El proveedor devolvió registros inválidos.") }
+                var result = useWindows && requestedMode == .nearby
+                    ? try await Self.nearbyPrices(raw, latitude: origin.latitude, longitude: origin.longitude, radius: radius)
+                    : raw
+                try Task.checkCancellation()
+                guard id == generation, requestedMode == mode else { return }
+                if useWindows, !result.isFresh { result.stale = true }
                 if let warning = result.warning { logger.warning("Fuel snapshot warning: \(warning, privacy: .private)") }
+                corridorStations = []
                 snapshot = result
+                if mode == .nearby { recordPrices(result.stations, in: result) }
                 if let selectedID, !result.stations.contains(where: { $0.id == selectedID && (!$0.membersOnly || preferences.costco) }) { self.selectedID = nil }
-                defaults.set(data, forKey: "snapshot.v2"); defaults.set(cacheKey, forKey: "snapshot.query.v2"); defaults.set(selectionContextKey, forKey: "snapshot.selection-context.v1")
+                if let data = try? JSONEncoder().encode(result) {
+                    defaults.set(data, forKey: "snapshot.v2")
+                    defaults.set(cacheKey, forKey: "snapshot.query.v2")
+                }
+                defaults.set(selectionContextKey, forKey: "snapshot.selection-context.v1")
                 message = "\(result.stations.count) estaciones recibidas · \(result.source)" + (result.accessMode == "public-trial" ? " · acceso de prueba" : "") + (result.warning.map { " · \($0)" } ?? "")
                 loading = false
+                logger.notice("Prices ready after \(String(describing: refreshStarted.duration(to: .now)), privacy: .public)")
                 calculateRoutes()
                 if let selectedID, let selectedStation = stations.first(where: { $0.id == selectedID }) { select(selectedStation, explicit: false) }
             } catch {
                 guard id == generation, !Task.isCancelled else { return }
                 loading = false
                 if defaults.string(forKey: "snapshot.query.v2") == cacheKey, let data = defaults.data(forKey: "snapshot.v2"), var cached = try? JSONDecoder().decode(FuelSnapshot.self, from: data) { cached.stale = true; snapshot = cached }
+                if var previous = snapshot {
+                    previous.stale = true
+                    snapshot = previous
+                }
                 message = (error as? ServiceFailure)?.message ?? (error as? LocalizedError)?.errorDescription ?? "No se pudieron consultar los precios. Comprueba tu conexión."
                 if snapshot != nil { message += " · Última consulta sin actualizar." }
                 logger.error("Price refresh failed: \(self.message, privacy: .private)")
             }
         }
     }
+    private static func isPriceConnectionFailure(_ error: URLError) -> Bool {
+        switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
     func calculateRoutes() {
+        if directRoute != nil { directRoute = nil }
         routeTask?.cancel(); trips = [:]; routeMessage = ""; calculating = false
         guard let origin else { return }
-        guard fresh else { routeMessage = "Actualiza los precios antes de comparar."; return }
+        guard !loading else { return }
+        guard fresh || (usesSavedPriceWindows && mode == .route && snapshot != nil) else { routeMessage = "Actualiza los precios antes de comparar."; return }
         guard mode != .route || destination != nil else { routeMessage = "Añade un destino para calcular el desvío."; return }
         let id = generation; let originItem = MKMapItem(placemark: MKPlacemark(coordinate: origin))
         let selectedMode = mode; let finalDestination = destination
@@ -549,37 +855,61 @@ final class FuelPilotStore: ObservableObject {
         routeStates = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, .pending) })
         calculating = true
         routeMessage = selectedMode == .route ? "Buscando estaciones del corredor…" : "Calculando costes para estaciones candidatas…"
+        let comparisonStarted = ContinuousClock.now
         routeTask = Task {
             do {
                 let base: StationRouteLeg?
-                if selectedMode == .route, let finalDestination { base = try await routeProvider.route(from: originItem, to: finalDestination) } else { base = nil }
+                if selectedMode == .route, let finalDestination { base = try await routeLeg(from: originItem, to: finalDestination) } else { base = nil }
                 if selectedMode == .route, let base {
                     try Task.checkCancellation(); guard id == generation else { return }
-                    let points = base.polyline.points()
                     let count = base.polyline.pointCount
                     guard count >= 2 else { throw ServiceFailure("No hay geometría de ruta disponible.") }
-                    func corridorDistance(_ station: FuelStation) -> Double {
-                        let point = MKMapPoint(station.coordinate)
-                        var nearest = Double.infinity
-                        for index in 0..<(count - 1) {
-                            let a = points[index], b = points[index + 1]
-                            let dx = b.x - a.x, dy = b.y - a.y
-                            let length = dx * dx + dy * dy
-                            let t = length == 0 ? 0 : max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length))
-                            nearest = min(nearest, point.distance(to: MKMapPoint(x: a.x + t * dx, y: a.y + t * dy)))
+                    let points = Array(UnsafeBufferPointer(start: base.polyline.points(), count: count))
+                    let excludedID = excludedRouteStationID
+                    let eligibleStations = (snapshot?.stations ?? []).filter {
+                        $0.id != excludedID && (!$0.membersOnly || selectedPreferences.costco)
+                    }
+                    directRoute = base.polyline
+                    let corridorStarted = ContinuousClock.now
+                    let corridorTask = Task.detached(priority: .userInitiated) {
+                        func corridorDistance(_ station: FuelStation) -> Double {
+                            let point = MKMapPoint(station.coordinate)
+                            var nearest = Double.infinity
+                            for index in 0..<(count - 1) {
+                                let a = points[index], b = points[index + 1]
+                                let dx = b.x - a.x, dy = b.y - a.y
+                                let length = dx * dx + dy * dy
+                                let t = length == 0 ? 0 : max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length))
+                                nearest = min(nearest, point.distance(to: MKMapPoint(x: a.x + t * dx, y: a.y + t * dy)))
+                            }
+                            return nearest
                         }
-                        return nearest
+                        let distances = try eligibleStations.compactMap { station -> (FuelStation, Double)? in
+                            try Task.checkCancellation()
+                            let metres = corridorDistance(station)
+                            guard metres <= 2000 else { return nil }
+                            var measuredStation = station
+                            measuredStation.distanceKm = metres / 1000
+                            return (measuredStation, metres)
+                        }
+                        let nearest = distances.sorted { $0.1 == $1.1 ? $0.0.id < $1.0.id : $0.1 < $1.1 }
+                        let cheapest = distances.sorted { $0.0.priceCents == $1.0.priceCents ? $0.0.id < $1.0.id : $0.0.priceCents < $1.0.priceCents }
+                        return (nearest, cheapest)
                     }
-                    let distances = (snapshot?.stations ?? []).filter { !$0.membersOnly || selectedPreferences.costco }.compactMap { station -> (FuelStation, Double)? in
-                        let metres = corridorDistance(station)
-                        guard metres <= 2000 else { return nil }
-                        var measuredStation = station
-                        measuredStation.distanceKm = metres / 1000
-                        return (measuredStation, metres)
+                    let (nearest, cheapest) = try await withTaskCancellationHandler {
+                        try await corridorTask.value
+                    } onCancel: {
+                        corridorTask.cancel()
                     }
-                    let nearest = distances.sorted { $0.1 == $1.1 ? $0.0.id < $1.0.id : $0.1 < $1.1 }
-                    let cheapest = distances.sorted { $0.0.priceCents == $1.0.priceCents ? $0.0.id < $1.0.id : $0.0.priceCents < $1.0.priceCents }
+                    try Task.checkCancellation()
+                    guard id == generation else { return }
+                    logger.notice("Corridor input=\(eligibleStations.count) matches=\(nearest.count) filter=\(String(describing: corridorStarted.duration(to: .now)), privacy: .public)")
                     corridorStations = nearest.map { $0.0 }
+                    if !fresh {
+                        calculating = false
+                        routeMessage = "Precios guardados del corredor · consulta la hora de actualización."
+                        return
+                    }
                     if let selectedID, !corridorStations.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
                     var seen = Set<String>()
                     candidates = (Array(cheapest.prefix(4)) + Array(nearest.prefix(4)) + nearest).filter { seen.insert($0.0.id).inserted }.prefix(8).map { $0.0 }
@@ -588,25 +918,48 @@ final class FuelPilotStore: ObservableObject {
                     routeMessage = candidates.isEmpty ? "No encontramos estaciones en el corredor." : "Calculando costes para candidatas…"
                 }
                 var failures = 0
-                for station in candidates {
-                    try Task.checkCancellation(); guard id == generation else { return }
-                    routeMessage = selectedMode == .route ? "Calculando costes para candidatas…" : "Calculando costes para estaciones candidatas…"
-                    do {
-                        let trip = try await calculateTrip(for: station, source: originItem, baseRoute: base, mode: selectedMode, destination: finalDestination, preferences: selectedPreferences, contextID: id)
-                        try Task.checkCancellation(); guard id == generation else { return }
-                        trips[station.id] = trip
-                        routeStates[station.id] = trip.exceedsDetourLimit ? .exceedsDetourLimit : .available
-                    } catch is CancellationError { throw CancellationError() } catch {
-                        guard id == generation, !Task.isCancelled else { return }
-                        if !fresh { expireRecommendations(); return }
-                        failures += 1
-                        routeStates[station.id] = .unavailable
-                        logger.warning("Station route failed for \(station.id, privacy: .private): \(String(describing: error), privacy: .private)")
+                var remaining = candidates.makeIterator()
+                try await withThrowingTaskGroup(of: (String, StationTrip?).self) { group in
+                    func enqueueNext() {
+                        guard let station = remaining.next() else { return }
+                        group.addTask { @MainActor in
+                            do {
+                                let trip = try await self.calculateTrip(for: station, source: originItem, baseRoute: base, mode: selectedMode, destination: finalDestination, preferences: selectedPreferences, contextID: id)
+                                return (station.id, trip)
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                self.logger.warning("Station route failed for \(station.id, privacy: .private): \(String(describing: error), privacy: .private)")
+                                return (station.id, nil)
+                            }
+                        }
+                    }
+                    enqueueNext()
+                    enqueueNext()
+                    for try await (stationID, trip) in group {
+                        try Task.checkCancellation()
+                        guard id == generation, fresh else {
+                            group.cancelAll()
+                            if id == generation { expireRecommendations() }
+                            return
+                        }
+                        if let trip {
+                            if !candidates.contains(where: { trips[$0.id] != nil }) {
+                                logger.notice("First candidate cost ready after \(String(describing: comparisonStarted.duration(to: .now)), privacy: .public)")
+                            }
+                            trips[stationID] = trip
+                            routeStates[stationID] = trip.exceedsDetourLimit ? .exceedsDetourLimit : .available
+                        } else {
+                            failures += 1
+                            routeStates[stationID] = .unavailable
+                        }
+                        enqueueNext()
                     }
                 }
                 guard id == generation, !Task.isCancelled else { return }
                 if !fresh { expireRecommendations(); return }
                 calculating = false; if selectedID == nil { selectedID = ranked.first?.id }
+                logger.notice("Candidate comparison finished after \(String(describing: comparisonStarted.duration(to: .now)), privacy: .public)")
                 let compared = candidates.filter { trips[$0.id] != nil }.count
                 if selectedMode == .route && candidates.isEmpty {
                     routeMessage = "No encontramos estaciones en el corredor."
@@ -623,6 +976,32 @@ final class FuelPilotStore: ObservableObject {
             }
         }
     }
+    private func routeLeg(from source: MKMapItem, to destination: MKMapItem) async throws -> StationRouteLeg {
+        try Task.checkCancellation()
+        guard routeProvider is AppleStationRouteProvider else {
+            return try await routeProvider.route(from: source, to: destination)
+        }
+        // All cached legs use the provider's current automobile routing configuration.
+        let origin = source.placemark.coordinate
+        let end = destination.placemark.coordinate
+        let key = RouteLegKey(originLatitude: origin.latitude, originLongitude: origin.longitude,
+                              destinationLatitude: end.latitude, destinationLongitude: end.longitude)
+        if let cached = routeLegCache[key], cached.expires > .now {
+            logger.debug("MapKit route leg reused")
+            return cached.leg
+        }
+        logger.debug("MapKit route leg requested")
+        let leg = try await routeProvider.route(from: source, to: destination)
+        try Task.checkCancellation()
+        let now = ContinuousClock.now
+        routeLegCache = routeLegCache.filter { $0.value.expires > now }
+        if routeLegCache.count >= 96, let oldest = routeLegCache.min(by: { $0.value.expires < $1.value.expires }) {
+            routeLegCache.removeValue(forKey: oldest.key)
+        }
+        routeLegCache[key] = (leg, now.advanced(by: .seconds(90)))
+        return leg
+    }
+
     private func calculateTrip(for station: FuelStation) async throws -> StationTrip {
         guard let origin, fresh else { throw CancellationError() }
         guard mode != .route || destination != nil else { throw ServiceFailure("Añade un destino para calcular el desvío.") }
@@ -631,7 +1010,7 @@ final class FuelPilotStore: ObservableObject {
         let selectedMode = mode
         let finalDestination = destination
         let selectedPreferences = preferences
-        let baseRoute = selectedMode == .route ? try await routeProvider.route(from: source, to: finalDestination!) : nil
+        let baseRoute = selectedMode == .route ? try await routeLeg(from: source, to: finalDestination!) : nil
         try Task.checkCancellation(); guard generation == contextID else { throw CancellationError() }
         return try await calculateTrip(
             for: station,
@@ -645,9 +1024,9 @@ final class FuelPilotStore: ObservableObject {
     }
     private func calculateTrip(for station: FuelStation, source: MKMapItem, baseRoute: StationRouteLeg?, mode selectedMode: SearchMode, destination finalDestination: MKMapItem?, preferences selectedPreferences: VehiclePreferences, contextID: UUID) async throws -> StationTrip {
         guard selectedMode != .route || finalDestination != nil else { throw ServiceFailure("Añade un destino para calcular el desvío.") }
-        let outward = try await routeProvider.route(from: source, to: station.mapItem)
+        let outward = try await routeLeg(from: source, to: station.mapItem)
         try Task.checkCancellation(); guard generation == contextID else { throw CancellationError() }
-        let onward = try await routeProvider.route(from: station.mapItem, to: selectedMode == .route ? finalDestination! : source)
+        let onward = try await routeLeg(from: station.mapItem, to: selectedMode == .route ? finalDestination! : source)
         try Task.checkCancellation(); guard generation == contextID else { throw CancellationError() }
         let metres = max(0, outward.distance + onward.distance - (baseRoute?.distance ?? 0))
         let seconds = max(0, outward.expectedTravelTime + onward.expectedTravelTime - (baseRoute?.expectedTravelTime ?? 0))
@@ -684,7 +1063,39 @@ final class FuelPilotStore: ObservableObject {
             journalError = "No se pudo guardar esta navegación. Los registros anteriores se conservan."
             logger.error("Navigation record could not be saved: \(String(describing: error), privacy: .private)")
         }
-        let item = station.mapItem
+        openDrivingDirections(to: station.mapItem)
+    }
+
+    func excludeRouteStation(_ stationID: String?) {
+        excludedRouteStationID = stationID
+    }
+
+    func startFuelTrip(at station: FuelStation) {
+        guard mode == .route, let destination else { return }
+        let current = fresh ? stations.first { $0.id == station.id } : nil
+        let coordinate = destination.placemark.coordinate
+        let trip = ActiveFuelTrip(
+            id: UUID(), station: current ?? station, destinationName: destination.name ?? "Destino",
+            destinationLatitude: coordinate.latitude, destinationLongitude: coordinate.longitude,
+            priceConsultedAt: current == nil ? nil : snapshot?.retrievalDate
+        )
+        do {
+            defaults.set(try JSONEncoder().encode(trip), forKey: ActiveFuelTrip.storageKey)
+            activeFuelTrip = trip
+            activeTripError = nil
+            navigate(trip.station)
+        } catch {
+            activeTripError = "No se pudo guardar el viaje. Intenta de nuevo."
+        }
+    }
+
+    func finishFuelTrip() {
+        defaults.removeObject(forKey: ActiveFuelTrip.storageKey)
+        activeFuelTrip = nil
+        activeTripError = nil
+    }
+
+    func openDrivingDirections(to item: MKMapItem) {
         let options: [String: Any] = [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving]
         mapOpener(item, options)
         #if DEBUG
@@ -708,6 +1119,15 @@ final class FuelPilotStore: ObservableObject {
         }
     }
     func searchPlaces(_ query: String) async throws -> [PlaceResult] {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["FUELPILOT_FIXTURE_MODE"] == "1" {
+            let coordinate = query == "Origen" ? CLLocationCoordinate2D(latitude: -35.2809, longitude: 149.13) :
+                CLLocationCoordinate2D(latitude: -35.27, longitude: 149.15)
+            let place = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+            place.name = query + " de prueba"
+            return [PlaceResult(item: place)]
+        }
+        #endif
         let request = MKLocalSearch.Request(); request.naturalLanguageQuery = query
         if let origin { request.region = MKCoordinateRegion(center: origin, latitudinalMeters: 50000, longitudinalMeters: 50000) }
         let response = try await MKLocalSearch(request: request).start()

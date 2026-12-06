@@ -1,0 +1,415 @@
+import MapKit
+import SwiftUI
+
+struct RouteStopsView<ActiveTripPanel: View>: View {
+    @ObservedObject var store: FuelPilotStore
+    var preferencesSaved: Bool
+    var editVehicle: () -> Void
+    var showDetails: (FuelStation) -> Void
+    @ViewBuilder var activeTripPanel: () -> ActiveTripPanel
+    @State private var previousStationName: String?
+    @AccessibilityFocusState private var decisionFocused: Bool
+    @State private var camera: MapCameraPosition = .automatic
+
+    private var hasRouteContext: Bool {
+        store.mode == .route && store.origin != nil && store.destination != nil
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    activeTripPanel().id("active-fuel-trip")
+                    if let error = store.activeTripError {
+                        Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Color.fuelCoral)
+                    }
+                    if preferencesSaved {
+                        Label("Preferencias guardadas", systemImage: "checkmark.circle")
+                            .foregroundStyle(Color.fuelMint)
+                            .accessibilityIdentifier("route.vehicle.saved")
+                    }
+                    if hasRouteContext {
+                        routeContent(proxy)
+                    } else {
+                        status("Prepara tu ruta", icon: "point.topleft.down.to.point.bottomright.curvepath",
+                               detail: "Elige un origen y un destino para comparar paradas antes de salir.")
+                    }
+                }
+                .frame(maxWidth: 620, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: store.activeFuelTrip?.id) { _, id in
+                if id != nil { proxy.scrollTo("active-fuel-trip", anchor: .top) }
+            }
+        }
+        .onChange(of: store.selected?.name, initial: true) { _, name in
+            if hasRouteContext, let name { previousStationName = name }
+        }
+        .onChange(of: store.destination?.placemark.coordinate.latitude) { previousStationName = nil }
+        .onChange(of: store.destination?.placemark.coordinate.longitude) { previousStationName = nil }
+        .onChange(of: store.origin?.latitude) { previousStationName = nil }
+        .onChange(of: store.origin?.longitude) { previousStationName = nil }
+        .onChange(of: store.calculating) { _, calculating in
+            if !calculating, store.fresh, store.selected == nil { previousStationName = nil }
+        }
+        .onChange(of: store.preferences.fuel) { previousStationName = nil }
+        .background(Color.fuelCanvas)
+        .navigationTitle("Paradas")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if hasRouteContext {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Combustible", selection: Binding(get: { store.preferences.fuel }, set: { store.selectFuel($0) })) {
+                            ForEach(FuelType.allCases) { Text($0.title).tag($0) }
+                        }
+                        Button("Ajustar vehículo", systemImage: "car", action: editVehicle)
+                            .accessibilityIdentifier("route.vehicle.edit")
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("Opciones de comparación")
+                    .accessibilityIdentifier("route.options")
+                    Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                        .accessibilityLabel("Actualizar precios")
+                        .disabled(store.loading)
+                }
+            }
+        }
+    }
+
+    private var tripHeader: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(store.destination?.name ?? "Destino", systemImage: "flag.checkered")
+                .font(.title3.bold())
+            Text(store.originName)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func routeContent(_ proxy: ScrollViewProxy) -> some View {
+        if store.loading || (store.calculating && store.selected == nil) {
+            tripHeader
+            if let previousStationName { Text("Última selección: \(previousStationName)").font(.headline) }
+            ProgressView(store.loading ? "Consultando precios…" : "Buscando paradas en la ruta…")
+        } else if store.fresh, let station = store.selected {
+            decisionPanel(station).id("stop-decision")
+            tripHeader
+            comparisonOptions(proxy)
+            routeMap(station)
+            alternatives(proxy)
+        } else if !store.fresh {
+            tripHeader
+            status("Sin precios actualizados", icon: "clock", detail: store.userMessage)
+            if let previousStationName { Text("Última selección: \(previousStationName)").font(.headline) }
+            Button("Reintentar") { store.refresh() }.buttonStyle(.bordered).frame(minHeight: 44)
+        } else if store.directRoute == nil {
+            tripHeader
+            status("Ruta no disponible", icon: "exclamationmark.triangle", detail: store.routeMessage)
+            Button("Reintentar") { store.refresh() }.buttonStyle(.bordered)
+        } else {
+            tripHeader
+            status("Sin estaciones en el corredor", icon: "fuelpump",
+                   detail: "Cambia la ruta o el combustible para buscar otras paradas.")
+            routeMap(nil)
+        }
+    }
+
+    @ViewBuilder
+    private func comparisonOptions(_ proxy: ScrollViewProxy) -> some View {
+        let eligible = store.ranked.compactMap { station in store.trips[station.id].map { (station, $0) } }
+        let winners: [(String, FuelStation?)] = [
+            ("Menor coste total", eligible.first?.0),
+            ("Menor desvío", eligible.min { $0.1.duration < $1.1.duration }?.0),
+            ("Menor precio por litro", eligible.min { $0.0.priceCents < $1.0.priceCents }?.0)
+        ]
+        let stations = winners.compactMap { $0.1 }.reduce(into: [FuelStation]()) { result, station in
+            if !result.contains(where: { $0.id == station.id }) { result.append(station) }
+        }
+        if !stations.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Entre las paradas evaluadas").font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(stations) { station in
+                    if let trip = store.trips[station.id], let date = store.snapshot?.retrievalDate {
+                        let categories = winners.filter { $0.1?.id == station.id }.map { $0.0 }
+                        Button {
+                            store.select(station)
+                            proxy.scrollTo("stop-decision", anchor: .top)
+                            decisionFocused = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(categories.joined(separator: " · ")).font(.caption.bold()).foregroundStyle(Color.fuelMint)
+                                Text(station.name).font(.headline)
+                                Text("\(FuelDisplay.money(Double(trip.cost.totalInCents) / 100)) estimados · ≈ \(Int(ceil(trip.duration / 60))) min extra")
+                                Text("\(FuelDisplay.centsPerLitre(station.priceCents)) · Consultado el \(FuelDisplay.date(date))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .fuelCard(padding: 12)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("stops.option.\(station.id)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func decisionPanel(_ station: FuelStation) -> some View {
+        let price = currentPrice(station)
+        let trip = price == nil ? nil : store.trips[station.id]
+        return VStack(alignment: .leading, spacing: 12) {
+            Label(station.name, systemImage: "checkmark.circle.fill")
+                .font(.title3.bold())
+                .accessibilityAddTraits([.isHeader, .isSelected])
+                .accessibilityIdentifier("stops.selected")
+                .accessibilityFocused($decisionFocused)
+            StationCostSummary(
+                station: station, trip: trip, preferences: store.preferences,
+                price: price, onRoute: true,
+                calculating: store.routeStates[station.id] == .pending,
+                totalID: "stops.total", priceID: "stops.price", timeID: "stops.detour"
+            )
+            if let trip {
+                Text(decisionReason(station, trip: trip))
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("stops.reason")
+            } else if price == nil {
+                Text(store.userMessage).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text(station.address)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if price != nil, let reported = FuelDisplay.reportedTimestamp(station.reportedAt),
+               reported <= Date() {
+                Text("Precio reportado \(reported.formatted(.relative(presentation: .named).locale(Locale(identifier: "es"))))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button { store.startFuelTrip(at: station) } label: {
+                Label("Abrir en Apple Maps", systemImage: "arrow.up.right")
+                    .frame(minHeight: 44)
+                    .multilineTextAlignment(.center)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.fuelMint)
+            .foregroundStyle(Color.fuelCanvas)
+            .accessibilityHint("Abre indicaciones a esta estación")
+            .accessibilityIdentifier("stops.navigate")
+            HStack {
+                let saved = store.saved.contains { $0.id == station.id }
+                Button {
+                    store.toggleSaved(station)
+                } label: {
+                    Image(systemName: saved ? "heart.fill" : "heart").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(saved ? "Quitar de guardadas" : "Guardar estación")
+                .accessibilityIdentifier("station.save.\(station.id)")
+
+                Button {
+                    showDetails(station)
+                } label: {
+                    Label("Ver detalles", systemImage: "chart.xyaxis.line").frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("station.details.\(station.id)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fuelCard(padding: 18)
+        .overlay(alignment: .leading) {
+            Capsule().fill(Color.fuelMint).frame(width: 3).padding(.vertical, 18).accessibilityHidden(true)
+        }
+    }
+
+    private func decisionReason(_ station: FuelStation, trip: StationTrip) -> String {
+        if trip.exceedsDetourLimit {
+            return "Supera tu límite de \(store.preferences.maxDetour.formatted()) min de desvío."
+        }
+        if !store.calculating, let reference = store.comparisonReference(for: station),
+           let difference = store.comparisonDifferenceCents(for: station, reference: reference) {
+            return FuelDisplay.comparison(difference: difference, reference: reference.name)
+        }
+        if !store.calculating, store.ranked.count == 1, store.ranked.first?.id == station.id {
+            return "Única opción elegible evaluada."
+        }
+        return store.calculating ? "Comparación pendiente." : "Sin otra parada elegible para comparar."
+    }
+
+    private func detourStatus(_ station: FuelStation) -> String {
+        switch store.routeStates[station.id] {
+        case .pending: "Calculando el desvío…"
+        case .unavailable: "No se pudo calcular el desvío."
+        default: "Desvío sin calcular."
+        }
+    }
+
+    private func currentPrice(_ station: FuelStation) -> String? {
+        guard store.fresh, station.fuel == store.preferences.fuel.rawValue,
+              station.priceCents.isFinite, station.priceCents > 0 else { return nil }
+        return FuelDisplay.centsPerLitre(station.priceCents)
+    }
+
+    private func routeMap(_ selected: FuelStation?) -> some View {
+        let otherPins = store.routeCandidates.filter { $0.id != selected?.id }.prefix(7)
+        return VStack(alignment: .leading, spacing: 8) {
+            Map(position: $camera, interactionModes: [.pan, .zoom]) {
+                if let base = store.directRoute {
+                    MapPolyline(base).stroke(Color.fuelCanvas, lineWidth: 9)
+                    MapPolyline(base).stroke(Color.fuelMint, lineWidth: 7)
+                }
+                if store.fresh, let selected, let trip = store.trips[selected.id] {
+                    ForEach(Array(trip.routes.enumerated()), id: \.offset) { _, leg in
+                        MapPolyline(leg).stroke(Color.fuelCanvas, style: StrokeStyle(lineWidth: 5, dash: [10, 6]))
+                        MapPolyline(leg).stroke(Color.fuelCoral, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                    }
+                }
+                if let origin = store.origin {
+                    Marker("Origen", systemImage: "location.fill", coordinate: origin).tint(Color.fuelMint)
+                }
+                if let destination = store.destination {
+                    Marker("Destino", systemImage: "flag.checkered", coordinate: destination.placemark.coordinate)
+                        .tint(Color.fuelMint)
+                }
+                ForEach(otherPins) { station in
+                    Annotation("", coordinate: station.coordinate) { pin(station, selected: false) }
+                }
+                if let selected {
+                    Annotation("", coordinate: selected.coordinate) { pin(selected, selected: true) }
+                }
+            }
+            .frame(height: 240)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .accessibilityIdentifier("stops.map")
+            .onAppear { fitRoute(including: selected) }
+            .onChange(of: store.directRoute.map(ObjectIdentifier.init)) { _, _ in fitRoute(including: selected) }
+            .onChange(of: selected?.id) { _, _ in fitRoute(including: selected) }
+            .onChange(of: selected.flatMap { store.trips[$0.id]?.routes.first }.map(ObjectIdentifier.init)) { _, _ in
+                fitRoute(including: selected)
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack { legend(selected) }
+                VStack(alignment: .leading) { legend(selected) }
+            }
+        }
+        .font(.footnote)
+    }
+
+    @ViewBuilder private func legend(_ selected: FuelStation?) -> some View {
+        Label("Ruta directa", systemImage: "minus").foregroundStyle(Color.fuelMint)
+        if store.fresh, let selected, store.trips[selected.id] != nil {
+            Label("Ruta con parada", systemImage: "ellipsis").foregroundStyle(Color.fuelCoral)
+        }
+    }
+
+    private func fitRoute(including station: FuelStation?) {
+        guard let route = store.directRoute else { camera = .automatic; return }
+        var bounds = route.boundingMapRect
+        if let station {
+            for leg in store.trips[station.id]?.routes ?? [] {
+                bounds = bounds.union(leg.boundingMapRect)
+            }
+            let point = MKMapPoint(station.coordinate)
+            bounds = bounds.union(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
+        }
+        camera = .rect(bounds.insetBy(dx: -max(bounds.width * 0.15, 2_000),
+                                      dy: -max(bounds.height * 0.15, 2_000)))
+    }
+
+    private func pin(_ station: FuelStation, selected: Bool) -> some View {
+        Button { store.select(station) } label: {
+            StationMarker(selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stops.pin.\(station.id)")
+        .accessibilityLabel(station.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func alternatives(_ proxy: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Estaciones del corredor").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("\(store.stations.count)").accessibilityIdentifier("station.list.count")
+            }
+            if !store.calculating, !store.automaticCandidates.isEmpty {
+                let candidates = store.automaticCandidates
+                Text("\(candidates.filter { store.trips[$0.id] != nil }.count) de \(candidates.count) preseleccionadas con costo calculado")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("station.list.compared-count")
+            }
+            ForEach(store.displayStations) { station in
+                let isSelected = store.selected?.id == station.id
+                Button { store.select(station) } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(Color.fuelMint)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(station.name).font(.body.weight(.semibold))
+                            Text(currentPrice(station) ?? "Sin precio")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            if store.fresh, let trip = store.trips[station.id] {
+                                Text("Total estimado: \(FuelDisplay.money(Double(trip.cost.totalInCents) / 100))")
+                                    .font(.subheadline.monospacedDigit())
+                                Text("≈ \(Int(ceil(trip.duration / 60))) min extra")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Label(trip.exceedsDetourLimit ? "Fuera de tu límite" : "Dentro de tu límite",
+                                      systemImage: trip.exceedsDetourLimit ? "exclamationmark.triangle" : "checkmark")
+                            } else {
+                                Text(detourStatus(station)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityIdentifier("stops.row.\(station.id)")
+                if isSelected {
+                    Button("Ver decisión") {
+                        proxy.scrollTo("stop-decision", anchor: .top)
+                        decisionFocused = true
+                    }
+                    .frame(minHeight: 44)
+                }
+                Divider()
+            }
+        }
+    }
+
+    private func status(_ title: String, icon: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: icon).font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("stops.status")
+            Text(detail).font(.body).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct StationMarker: View {
+    let selected: Bool
+
+    var body: some View {
+        Image(systemName: selected ? "checkmark" : "fuelpump.fill")
+            .font(.system(size: selected ? 16 : 11, weight: .bold))
+            .foregroundStyle(selected ? Color.fuelCanvas : .white)
+            .frame(width: selected ? 32 : 22, height: selected ? 32 : 22)
+            .background(selected ? Color.fuelMint : Color.fuelCanvas, in: Circle())
+            .overlay(Circle().strokeBorder(.white, lineWidth: selected ? 2 : 1))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+}

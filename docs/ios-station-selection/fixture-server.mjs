@@ -52,6 +52,7 @@ const largeCorridorStations = Array.from({ length: 10 }, (_, index) => {
 });
 let savingsAudit = false;
 let auditStale = false;
+let auditLongName = false;
 let largeCorridorAudit = false;
 let overlapPins = false;
 const overlapPinCoordinate = { latitude: -35.2809, longitude: 149.17 };
@@ -72,6 +73,7 @@ function snapshotFor(fuel, radiusKm) {
     : source.map(station => ({ ...station }));
   const visibleValues = values.filter(station => !omittedStationIDs.has(station.id)).map(station => ({
     ...station,
+    ...(auditLongName && station.id === 'audit-winner' ? { name: 'Valley Fuel Service Centre · Kings Highway Eastbound' } : {}),
     ...(overlapPins && ['audit-fast', 'audit-winner'].includes(station.id) ? overlapPinCoordinate : {}),
     priceCents: priceOverrides.get(station.id) ?? station.priceCents,
     ...(radiusKm === undefined ? { distanceKm: undefined } : {}),
@@ -123,6 +125,7 @@ const server = createServer(async (request, response) => {
     fuelRequests.length = 0;
     savingsAudit = false;
     auditStale = false;
+    auditLongName = false;
     largeCorridorAudit = false;
     overlapPins = false;
     nextRouteId = 1;
@@ -133,6 +136,7 @@ const server = createServer(async (request, response) => {
     const options = await readJSON(request);
     savingsAudit = true;
     auditStale = options.stale === true;
+    auditLongName = options.longName === true;
     sendJSON(response, 200, { enabled: true });
     return;
   }
@@ -240,7 +244,11 @@ const server = createServer(async (request, response) => {
         sendJSON(response, 200, {
           distance: 75000 + (toStation ? station.extraMetres : 0),
           expectedTravelTime: 3600 + (toStation ? station.extraSeconds : 0),
-          coordinates,
+          // The winning stop shares the approach, leaves the corridor and rejoins it.
+          coordinates: station.id === 'audit-winner' && toStation
+            ? [coordinates[0], [-35.2809, 149.40], [-35.2350, 149.60],
+              [-35.2809, 149.78], coordinates.at(-1)]
+            : coordinates,
         }, headers);
       } else {
         sendJSON(response, 200, { distance: 150000, expectedTravelTime: 7200,

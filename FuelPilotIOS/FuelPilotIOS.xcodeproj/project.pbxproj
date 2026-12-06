@@ -21,6 +21,7 @@
 		B6A414189398E3B9D6B00532 /* FuelPilotModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC8967246613BC8006172C96 /* FuelPilotModels.swift */; };
 		C1F97F5C2FF8ED0D42DE2CB4 /* FuelPilotShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 379C40B35019D4B5073BC29E /* FuelPilotShortcuts.swift */; };
 		E02304929EC533030CF948F9 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A64EABF6ED08E9E738584D44 /* ContentView.swift */; };
+		F00D02161EC533030CF948F9 /* RouteStopsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0216ED08E9E738584D44 /* RouteStopsView.swift */; };
 		F04681D0929CED423A001D7F /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7199112A413E4D63CE64892 /* CarPlaySceneDelegate.swift */; };
 		F19A77E3BEE045CAA44E71D1 /* AppAttestation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F19A77E3BEE045CAA44E71D2 /* AppAttestation.swift */; };
 /* End PBXBuildFile section */
@@ -45,6 +46,7 @@
 		6C6D532E3BE13AA8E2F9CB5B /* FuelPilotIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FuelPilotIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9A5004F8F953BD3A18FE53BB /* FuelPilotIOSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FuelPilotIOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A64EABF6ED08E9E738584D44 /* ContentView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		F00D0216ED08E9E738584D44 /* RouteStopsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RouteStopsView.swift; sourceTree = "<group>"; };
 		A7199112A413E4D63CE64892 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		ABCDEF012345678901234502 /* FuelMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelMath.swift; sourceTree = "<group>"; };
 		D3107724B4E146B7A30A0452 /* PriceAlertEvaluator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceAlertEvaluator.swift; sourceTree = "<group>"; };
@@ -128,6 +130,7 @@
 				AA1133557799BBDD00112236 /* RouteLibrary.swift */,
 				F19A77E3BEE045CAA44E71D2 /* AppAttestation.swift */,
 				A64EABF6ED08E9E738584D44 /* ContentView.swift */,
+				F00D0216ED08E9E738584D44 /* RouteStopsView.swift */,
 				379C40B35019D4B5073BC29E /* FuelPilotShortcuts.swift */,
 				67517582C8CA2FA89DF30566 /* LocationManager.swift */,
 				A7199112A413E4D63CE64892 /* CarPlaySceneDelegate.swift */,
@@ -260,6 +263,7 @@
 				AA1133557799BBDD00112233 /* NavigationJournal.swift in Sources */,
 				F19A77E3BEE045CAA44E71D1 /* AppAttestation.swift in Sources */,
 				E02304929EC533030CF948F9 /* ContentView.swift in Sources */,
+				F00D02161EC533030CF948F9 /* RouteStopsView.swift in Sources */,
 				C1F97F5C2FF8ED0D42DE2CB4 /* FuelPilotShortcuts.swift in Sources */,
 				1C8DBADA63CC04B290A9C0F8 /* LocationManager.swift in Sources */,
 				F04681D0929CED423A001D7F /* CarPlaySceneDelegate.swift in Sources */,
