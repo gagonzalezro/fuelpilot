@@ -700,6 +700,11 @@ final class StationSelectionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["stops.reason"].label.contains("Valley Fuel") ||
                       app.staticTexts["stops.reason"].label.contains("Cut Price"))
 
+        let navigate = app.buttons["stops.navigate"]
+        try scrollTo(navigate)
+        navigate.tap()
+        XCTAssertTrue(app.staticTexts["Parada elegida: Quick Stop"].waitForExistence(timeout: 5))
+
         let alternative = app.buttons["stops.row.audit-over"]
         try scrollTo(alternative)
         XCTAssertTrue(alternative.label.contains("Fuera de tu límite"))
@@ -710,10 +715,13 @@ final class StationSelectionUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["stops.detour"].label, "≈ 11 min de desvío frente a la ruta directa")
         let reason = app.staticTexts["stops.reason"]
         XCTAssertTrue(reason.label.contains("Supera tu límite"))
-        let navigate = app.buttons["stops.navigate"]
+        XCTAssertTrue(app.staticTexts["stops.comparing"].exists)
+        XCTAssertTrue(app.staticTexts["Parada elegida: Quick Stop"].exists)
         try scrollTo(navigate)
         navigate.tap()
-        XCTAssertTrue(navigate.exists)
+        XCTAssertTrue(app.staticTexts["Parada elegida: Long Interchange"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["stops.comparing"].exists)
+        XCTAssertTrue(app.buttons["active-trip.continue"].label.contains("Fixture Final Destination"))
 
         app.tabBars.buttons["Buscar"].tap()
         XCTAssertTrue((state["mapPayload"] as? String ?? "").contains("Long Interchange"))
@@ -973,6 +981,7 @@ final class StationSelectionUITests: XCTestCase {
         launchFixture(routeMode: true)
         openStops()
         try await waitForState { $0["comparedCount"] as? Int == 4 }
+        let routeEvents = state["routeEvents"] as? [[String: String]]
         app.buttons["route.options"].tap()
         app.buttons["Ajustar vehículo"].tap()
         XCTAssertTrue(app.navigationBars["Tu vehículo"].exists)
@@ -983,6 +992,47 @@ final class StationSelectionUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["Mi ruta"].isSelected)
         XCTAssertTrue(app.descendants(matching: .any)["route.vehicle.saved"].exists)
         XCTAssertTrue(app.staticTexts["stops.price"].waitForExistence(timeout: 8))
+        XCTAssertEqual(state["routeEvents"] as? [[String: String]], routeEvents)
+    }
+
+    func testTabsRestoreSeparateSelectionsAndFavoriteOpensStops() async throws {
+        launchFixture(routeMode: true)
+        let search = app.tabBars.buttons["Buscar"]
+        let route = app.tabBars.buttons["Mi ruta"]
+        search.tap()
+        try await waitForState { $0["comparedCount"] as? Int == 6 }
+        try tapRow("near-1")
+        XCTAssertEqual(state["effectiveSelectionID"] as? String, "near-1")
+
+        try routes.enableSavingsAudit()
+        route.tap()
+        let save = app.buttons["route.save"]
+        try scrollTo(save)
+        save.tap()
+        let favorite = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND NOT identifier BEGINSWITH %@",
+                                                       "route.favorite.", "route.favorite.edit.")).matching(NSPredicate(format: "label == %@", "Comparar paradas")).firstMatch
+        try scrollTo(favorite)
+        favorite.tap()
+        XCTAssertTrue(app.navigationBars["Paradas"].waitForExistence(timeout: 5))
+        try await waitForState { $0["comparedCount"] as? Int == 4 }
+
+        let alternative = app.buttons["stops.row.audit-over"]
+        try scrollTo(alternative)
+        alternative.tap()
+        let returnToAlternatives = app.buttons["stops.return-to-alternatives"]
+        XCTAssertTrue(app.buttons["stops.navigate"].isHittable)
+        try scrollTo(returnToAlternatives)
+        returnToAlternatives.tap()
+        XCTAssertTrue(alternative.isHittable)
+
+        let routeEvents = state["routeEvents"] as? [[String: String]]
+        search.tap()
+        XCTAssertEqual(state["effectiveSelectionID"] as? String, "near-1")
+        XCTAssertEqual(state["comparedCount"] as? Int, 6)
+        route.tap()
+        XCTAssertEqual(state["effectiveSelectionID"] as? String, "audit-over")
+        XCTAssertEqual(state["comparedCount"] as? Int, 4)
+        XCTAssertEqual(state["routeEvents"] as? [[String: String]], routeEvents)
     }
 
     private func openStops() {
@@ -993,6 +1043,77 @@ final class StationSelectionUITests: XCTestCase {
             XCTAssertTrue(compare.waitForExistence(timeout: 5))
             compare.tap()
         }
+    }
+
+    func testCommittedStopSurvivesForegroundRefreshAndMissingPrices() async throws {
+        try routes.enableSavingsAudit()
+        launchFixture(routeMode: true)
+        openStops()
+        try await waitForState { $0["comparedCount"] as? Int == 4 }
+
+        let selected = app.staticTexts["stops.selected"]
+        XCTAssertEqual(selected.label, "Valley Fuel")
+        let pin = app.buttons["stops.pin.audit-fast"]
+        try scrollTo(pin)
+        pin.tap()
+        XCTAssertEqual(selected.label, "Quick Stop")
+        XCTAssertTrue(pin.isSelected)
+        let row = app.buttons["stops.row.audit-fast"]
+        try scrollTo(row)
+        XCTAssertTrue(row.isSelected)
+
+        let navigate = app.buttons["stops.navigate"]
+        try scrollTo(navigate)
+        navigate.tap()
+        try await waitForState { ($0["mapPayload"] as? String ?? "").hasPrefix("Quick Stop|") }
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertEqual(selected.label, "Quick Stop")
+        XCTAssertTrue(app.buttons["active-trip.continue"].label.contains("Fixture Final Destination"))
+
+        try routes.setSnapshotControl(priceOverrides: ["audit-fast": 210], omitIDs: [])
+        app.buttons["Actualizar precios"].tap()
+        try await waitForState { ($0["stationPrices"] as? [String: Double])?["audit-fast"] == 210 }
+        XCTAssertEqual(app.staticTexts["stops.price"].label, "210.0 ¢/L")
+        XCTAssertEqual(selected.label, "Quick Stop")
+        try scrollTo(pin)
+        XCTAssertTrue(pin.isSelected)
+        try scrollTo(row)
+        XCTAssertTrue(row.isSelected)
+
+        app.terminate()
+        launchFixture(keepActiveTrip: true)
+        try await waitForState { ($0["rankedIDs"] as? [String])?.first == "audit-winner" }
+        XCTAssertEqual(app.staticTexts["stops.selected"].label, "Quick Stop")
+
+        try routes.setSnapshotControl(priceOverrides: [:], omitIDs: ["audit-fast"])
+        app.buttons["Actualizar precios"].tap()
+        try await waitForState { state in
+            (state["rankedIDs"] as? [String])?.contains("audit-winner") == true &&
+                (state["stationIDs"] as? [String])?.contains("audit-fast") == false
+        }
+        XCTAssertEqual(selected.label, "Quick Stop")
+        XCTAssertTrue(app.staticTexts["Último precio conocido"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["stops.total"].exists)
+
+        let alternative = app.buttons["stops.row.audit-over"]
+        try scrollTo(alternative)
+        alternative.tap()
+        XCTAssertEqual(selected.label, "Long Interchange")
+        XCTAssertTrue(app.staticTexts["stops.comparing"].exists)
+        try scrollTo(row)
+        row.tap()
+        XCTAssertEqual(selected.label, "Quick Stop")
+
+        app.terminate()
+        launchFixture(fixtureOrigin: false, keepActiveTrip: true, serviceUnavailable: true)
+        XCTAssertTrue(app.staticTexts["Parada elegida: Quick Stop"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["stops.selected"].label, "Quick Stop")
+        XCTAssertFalse(app.staticTexts["stops.total"].exists)
+        let continueTrip = app.buttons["active-trip.continue"]
+        try scrollTo(continueTrip)
+        continueTrip.tap()
+        try await waitForState { ($0["mapPayload"] as? String ?? "").hasPrefix("Fixture Final Destination|") }
     }
 
     func testActiveTripSurvivesOfflineRelaunchAndContinuesToDestination() async throws {

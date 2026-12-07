@@ -22,6 +22,8 @@ struct ContentView: View {
     @State private var vehicleSaveMessage: String?
     @State private var vehicleSaveFailed = false
     @State private var routePreferencesSaved = false
+    @State private var compareSavedRouteWhenOriginArrives = false
+    @State private var editSavedRouteRequest = UUID()
 
     private enum RouteScreen: Hashable { case stops, vehicle }
     private enum NearbyPresentation: String, CaseIterable { case list = "Lista", map = "Mapa" }
@@ -134,8 +136,9 @@ struct ContentView: View {
                 replacementLocation.cancel()
                 replacementError = "Se interrumpió la búsqueda de ubicación. Puedes volver a intentarlo."
             }
-            if tab == .search { activateMode(.nearby) }
-            if tab == .route, routePath.contains(.stops) { activateMode(.route) }
+            if tab != .route { compareSavedRouteWhenOriginArrives = false }
+            if tab == .search { store.resumeComparison(.nearby) }
+            if tab == .route, routePath.contains(.stops) { store.resumeComparison(.route) }
         }
         .sheet(item: $placePurpose, onDismiss: openNotificationRule) { purpose in
             PlaceSearchSheet(store: store, title: purpose == .destination ? "Buscar destino" : "Buscar zona") { item in
@@ -203,6 +206,10 @@ struct ContentView: View {
             position = .region(.init(center: coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000))
         }
         store.setOrigin(coordinate, name: name, gpsTimestamp: gpsTimestamp)
+        if compareSavedRouteWhenOriginArrives, store.tab == .route, store.mode == .route {
+            compareSavedRouteWhenOriginArrives = false
+            routePath = [.stops]
+        }
     }
     private var search: some View {
         NavigationStack {
@@ -673,15 +680,23 @@ struct ContentView: View {
         return Button { store.toggleSaved(station) } label: { Image(systemName: saved ? "heart.fill" : "heart").frame(width: 44, height: 44) }.accessibilityLabel(saved ? "Quitar de guardadas" : "Guardar estación").accessibilityIdentifier("station.save.\(station.id)")
     }
     private var routePage: some View {
-        NavigationStack(path: $routePath) { ScrollView { VStack(alignment: .leading, spacing: 20) {
+        NavigationStack(path: $routePath) { ScrollViewReader { proxy in
+            ScrollView { VStack(alignment: .leading, spacing: 20) {
             activeTripPanel
-            Text("¿A dónde vas?").font(.largeTitle.bold()); Button { placePurpose = .origin } label: { Label(store.origin == nil ? "Elegir origen" : store.originName, systemImage: "location").frame(minHeight: 44) }
+            Text("¿A dónde vas?").font(.largeTitle.bold()).id("route-planner-start")
+            Button { placePurpose = .origin } label: { Label(store.origin == nil ? "Elegir origen" : store.originName, systemImage: "location").frame(minHeight: 44) }
             if store.origin == nil, location.authorizationStatus != .denied, location.authorizationStatus != .restricted {
                 Button { location.start() } label: { Label("Usar GPS", systemImage: "location").frame(minHeight: 44) }
                     .disabled(location.waiting)
                 if location.waiting { ProgressView("Obteniendo ubicación…") }
             }
-            Button { placePurpose = .destination } label: { Label(store.destination?.name ?? "Buscar destino", systemImage: "magnifyingglass") }.buttonStyle(.bordered)
+            Button {
+                compareSavedRouteWhenOriginArrives = false
+                placePurpose = .destination
+            } label: {
+                Label(store.destination?.name ?? "Buscar destino", systemImage: "magnifyingglass")
+            }
+            .buttonStyle(.bordered)
             Text("Compara el costo de repostar en tu trayecto. Se calcula la ruta directa y el recorrido pasando por cada estación.").font(.subheadline).foregroundStyle(Color.fuelMuted)
             if let destination = store.destination {
                 Button(action: compareStops) {
@@ -699,6 +714,8 @@ struct ContentView: View {
             routeLibrarySection
             Text("La navegación a la estación se abre en Apple Maps. Tras repostar, puedes continuar al destino final desde aquí.").font(.caption).foregroundStyle(Color.fuelMuted)
         }.padding(20) }
+            .onChange(of: editSavedRouteRequest) { proxy.scrollTo("route-planner-start", anchor: .top) }
+        }
             .background(Color.fuelCanvas)
             .navigationTitle("Mi ruta")
             .navigationBarTitleDisplayMode(.inline)
@@ -739,7 +756,7 @@ struct ContentView: View {
                 Text(trip.station.address).font(.subheadline)
                 StationPriceLabel(
                     station: trip.station,
-                    observation: trip.priceConsultedAt.map { StationPriceObservation(station: trip.station, consultedAt: $0, stale: false) },
+                    observation: store.activeTripPrice(for: trip),
                     priceID: "active-trip.price"
                 )
                 Button {
@@ -798,13 +815,8 @@ struct ContentView: View {
         store.tab = .route
     }
 
-    private func activateMode(_ mode: SearchMode) {
-        guard store.mode != mode else { return }
-        store.mode = mode
-        store.refresh()
-    }
-
     private func compareStops() {
+        compareSavedRouteWhenOriginArrives = false
         guard store.origin != nil else { placePurpose = .comparisonOrigin; return }
         prepareComparison()
         store.refresh()
@@ -831,19 +843,39 @@ struct ContentView: View {
             }
             Text("Rutas favoritas").font(.headline).padding(.top, 6)
             if store.favoriteRoutes.isEmpty { Text("Guarda una ruta desde el itinerario activo o una búsqueda reciente.").font(.caption).foregroundStyle(Color.fuelMuted) }
-            ForEach(store.favoriteRoutes) { route in HStack { Button { reopen(route) } label: { VStack(alignment: .leading) { Text(route.destinationName); Text("Desde \(originLabel(route))").font(.caption2).foregroundStyle(Color.fuelMuted) } }.accessibilityIdentifier("route.favorite.\(route.identityKey)"); Spacer(); Button("Quitar") { store.removeFavoriteRoute(route) }.accessibilityIdentifier("route.remove-favorite.\(route.identityKey)") } }
+            ForEach(store.favoriteRoutes) { route in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(route.destinationName).font(.headline)
+                    Text("Desde \(originLabel(route))").font(.caption).foregroundStyle(Color.fuelMuted)
+                    Button("Comparar paradas") { reopen(route, compare: true) }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("route.favorite.\(route.identityKey)")
+                        .accessibilityHint(route.destinationName)
+                    Button("Editar ruta") { reopen(route) }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("route.favorite.edit.\(route.identityKey)")
+                    Button("Quitar de favoritos") { store.removeFavoriteRoute(route) }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("route.remove-favorite.\(route.identityKey)")
+                }
+            }
         }
     }
     private func originLabel(_ route: SavedRoute) -> String { route.originPolicy == .gps ? "Mi ubicación" : (route.originName ?? "Origen manual") }
 
-    private func reopen(_ route: SavedRoute) {
+    private func reopen(_ route: SavedRoute, compare: Bool = false) {
         location.cancel()
+        compareSavedRouteWhenOriginArrives = false
+        routePreferencesSaved = false
         let needsGPS = store.openRoute(route)
+        if !compare || needsGPS { editSavedRouteRequest = UUID() }
         if needsGPS {
+            compareSavedRouteWhenOriginArrives = compare
             location.start()
         } else if let origin = store.origin {
             didFrameNearbyMap = false
             position = .region(.init(center: origin, latitudinalMeters: 20000, longitudinalMeters: 20000))
+            if compare { routePath = [.stops] }
         }
     }
     private var savedPage: some View {

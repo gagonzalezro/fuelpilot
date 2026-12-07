@@ -10,15 +10,19 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
     @Environment(\.scenePhase) private var scenePhase
     @ViewBuilder var activeTripPanel: () -> ActiveTripPanel
     @State private var previousStationName: String?
+    @State private var returnToAlternativeID: String?
     @AccessibilityFocusState private var decisionFocused: Bool
     @State private var camera: MapCameraPosition = .automatic
     private let directStroke = StrokeStyle(lineWidth: 8, lineCap: .round)
     private let stopStroke = StrokeStyle(lineWidth: 3, lineCap: .round, dash: [10, 8])
 
-    private var stopRouteVisible: Bool { store.fresh && store.selected.flatMap { store.trips[$0.id] } != nil }
+    private var stopRouteVisible: Bool {
+        guard let selected = store.selected else { return false }
+        return store.routePriceObservation(for: selected)?.isFresh == true && store.trips[selected.id] != nil
+    }
 
     private var hasRouteContext: Bool {
-        store.mode == .route && store.origin != nil && store.destination != nil
+        store.mode == .route && store.destination != nil && (store.origin != nil || store.activeRouteTrip != nil)
     }
 
     var body: some View {
@@ -109,6 +113,14 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
             ProgressView(store.loading ? "Consultando precios…" : "Buscando paradas en la ruta…")
         } else if let station = store.selected {
             decisionPanel(station).id("stop-decision")
+            if let returnToAlternativeID {
+                Button("Volver a las alternativas") {
+                    proxy.scrollTo(returnToAlternativeID, anchor: .center)
+                    self.returnToAlternativeID = nil
+                }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("stops.return-to-alternatives")
+            }
             if store.loading {
                 ProgressView(store.userMessage)
             } else if !store.fresh {
@@ -160,6 +172,7 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
                     if let trip = store.trips[station.id], let date = store.snapshot?.retrievalDate {
                         let categories = winners.filter { $0.1?.id == station.id }.map { $0.0 }
                         Button {
+                            returnToAlternativeID = nil
                             store.select(station)
                             proxy.scrollTo("stop-decision", anchor: .top)
                             decisionFocused = true
@@ -184,10 +197,15 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
     }
 
     private func decisionPanel(_ station: FuelStation) -> some View {
-        let observation = store.priceObservation(for: station)
+        let observation = store.routePriceObservation(for: station)
         let fresh = observation?.isFresh == true
         let trip = fresh ? store.trips[station.id] : nil
         return VStack(alignment: .leading, spacing: 12) {
+            if let active = store.activeRouteTrip, active.station.id != station.id {
+                Label("Comparando otra parada", systemImage: "arrow.left.arrow.right")
+                    .font(.subheadline)
+                    .accessibilityIdentifier("stops.comparing")
+            }
             StationPriceLabel(station: station, observation: observation, priceID: "stops.price",
                               prominent: true, showDates: false, selected: true)
             Text(station.name)
@@ -289,7 +307,8 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
     }
 
     private func routeMap(_ selected: FuelStation?) -> some View {
-        let otherPins = store.routeCandidates.filter { $0.id != selected?.id }.prefix(7)
+        let committed = store.committedRouteStop
+        let otherPins = store.routeCandidates.filter { $0.id != selected?.id && $0.id != committed?.id }.prefix(7)
         return VStack(alignment: .leading, spacing: 8) {
             Map(position: $camera, interactionModes: [.pan, .zoom]) {
                 if let base = store.directRoute {
@@ -311,6 +330,9 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
                 }
                 ForEach(otherPins) { station in
                     Annotation("", coordinate: station.coordinate) { pin(station, selected: false) }
+                }
+                if let committed, committed.id != selected?.id {
+                    Annotation("", coordinate: committed.coordinate) { pin(committed, selected: false) }
                 }
                 if let selected {
                     Annotation("", coordinate: selected.coordinate) { pin(selected, selected: true) }
@@ -371,17 +393,22 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
     }
 
     private func pin(_ station: FuelStation, selected: Bool) -> some View {
-        Button { store.select(station) } label: {
-            StationMarker(selected: selected)
+        let committed = store.committedRouteStop?.id == station.id
+        return Button { store.select(station) } label: {
+            StationMarker(selected: selected, committed: committed)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("stops.pin.\(station.id)")
-        .accessibilityLabel(station.name)
+        .accessibilityLabel(committed ? "\(station.name), parada del viaje activo" : station.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func alternatives(_ proxy: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let results = store.displayStations
+        let retained = store.committedRouteStop.flatMap { station in
+            results.contains(where: { $0.id == station.id }) ? nil : station
+        }
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(store.directRoute == nil ? "Estaciones cerca del origen" : "Estaciones del corredor").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -394,18 +421,28 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("station.list.compared-count")
             }
-            ForEach(store.displayStations) { station in
+            ForEach((retained.map { [$0] } ?? []) + results) { station in
+                let observation = store.routePriceObservation(for: station)
+                let fresh = observation?.isFresh == true
                 let isSelected = store.selected?.id == station.id
-                Button { store.select(station) } label: {
+                Button {
+                    store.select(station)
+                    returnToAlternativeID = station.id
+                    proxy.scrollTo("stop-decision", anchor: .top)
+                    decisionFocused = true
+                } label: {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(Color.fuelMint)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(station.name).font(.body.weight(.semibold))
-                            StationPriceLabel(station: station, observation: store.priceObservation(for: station),
+                            if store.committedRouteStop?.id == station.id {
+                                Label("Parada del viaje activo", systemImage: "flag.fill")
+                            }
+                            StationPriceLabel(station: station, observation: observation,
                                               priceID: "stops.row.price.\(station.id)", showFreshDates: false)
-                            if store.fresh, let trip = store.trips[station.id] {
+                            if fresh, let trip = store.trips[station.id] {
                                 Text("Total estimado: \(FuelDisplay.money(Double(trip.cost.totalInCents) / 100))")
                                     .font(.subheadline.monospacedDigit())
                                 Text("≈ \(Int(ceil(trip.duration / 60))) min frente a la ruta directa")
@@ -414,7 +451,7 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
                                 Label(trip.exceedsDetourLimit ? "Fuera de tu límite" : "Dentro de tu límite",
                                       systemImage: trip.exceedsDetourLimit ? "exclamationmark.triangle" : "checkmark")
                             } else {
-                                Text(store.fresh ? detourStatus(station) : "Sin precio vigente · total no disponible.")
+                                Text(fresh ? detourStatus(station) : "Sin precio vigente · total no disponible.")
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -426,13 +463,7 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .accessibilityIdentifier("stops.row.\(station.id)")
-                if isSelected {
-                    Button("Ver decisión") {
-                        proxy.scrollTo("stop-decision", anchor: .top)
-                        decisionFocused = true
-                    }
-                    .frame(minHeight: 44)
-                }
+                .id(station.id)
                 Divider()
             }
         }
@@ -450,9 +481,10 @@ struct RouteStopsView<ActiveTripPanel: View>: View {
 
 private struct StationMarker: View {
     let selected: Bool
+    let committed: Bool
 
     var body: some View {
-        Image(systemName: selected ? "checkmark" : "fuelpump.fill")
+        Image(systemName: selected ? "checkmark" : committed ? "flag.fill" : "fuelpump.fill")
             .font(.system(size: selected ? 16 : 11, weight: .bold))
             .foregroundStyle(selected ? Color.fuelCanvas : .white)
             .frame(width: selected ? 32 : 22, height: selected ? 32 : 22)
