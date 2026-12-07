@@ -20,11 +20,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         BGPriceAlertRefresh.register()
         PriceAlertService.shared.scheduleBackgroundRefreshIfNeeded()
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["FUELPILOT_FIXTURE_MODE"] == "1",
+           let ruleID = environment["FUELPILOT_FIXTURE_OPEN_ALERT_RULE"] {
+            openPriceAlert(ruleID)
+        }
+        #endif
         return true
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        await MainActor.run { FuelPilotStore.shared.tab = .saved }
+        let ruleID = response.notification.request.content.userInfo["ruleID"] as? String
+            ?? response.notification.request.identifier
+        await MainActor.run { openPriceAlert(ruleID) }
+    }
+
+    @MainActor private func openPriceAlert(_ ruleID: String) {
+        PriceAlertService.shared.openedRuleID = ruleID
+        FuelPilotStore.shared.tab = .saved
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {

@@ -16,10 +16,12 @@ struct PriceAlertRule: Codable, Identifiable, Equatable {
 
 @MainActor
 final class PriceAlertService: ObservableObject {
-    static let shared = PriceAlertService()
+    static let shared = PriceAlertService(defaults: FuelPilotStore.fixtureDefaults)
     @Published private(set) var rules: [PriceAlertRule]
     @Published private(set) var isReviewing = false
     @Published private(set) var status = "Las revisiones en segundo plano dependen de iOS."
+    @Published private(set) var reviewResult: String?
+    @Published var openedRuleID: String?
     private let defaults: UserDefaults
     private let key = "price-alerts.v1"
     private var reviewTask: Task<Void, Never>?
@@ -40,7 +42,11 @@ final class PriceAlertService: ObservableObject {
         guard targetTenths > 0 else { return }
         let isFirstRule = rules.isEmpty
         var updated = PriceAlertRule(station: station, fuel: fuel, targetTenths: targetTenths)
-        updated.state = PriceAlertState() // Editing begins a new notification cycle.
+        if let previous = rule(stationID: station.id, fuel: fuel) {
+            updated.lastPriceTenths = previous.lastPriceTenths
+            updated.lastPriceAt = previous.lastPriceAt
+            if previous.targetTenths == targetTenths { updated.state = previous.state }
+        }
         rules.removeAll { $0.id == updated.id }
         rules.append(updated)
         center.removePendingNotificationRequests(withIdentifiers: [updated.id])
@@ -58,14 +64,16 @@ final class PriceAlertService: ObservableObject {
         removedIDs.forEach { center.removePendingNotificationRequests(withIdentifiers: [$0]) }
         persist()
         if rules.isEmpty {
+            reviewResult = "No hay reglas para revisar."
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: BGPriceAlertRefresh.identifier)
             cancelReview()
+        } else {
+            scheduleBackgroundRefresh()
         }
-        else { scheduleBackgroundRefresh() }
     }
 
     func review() {
-        guard !rules.isEmpty else { return }
+        guard !rules.isEmpty else { reviewResult = "No hay reglas para revisar."; return }
         if isReviewing { reviewAgain = true; return }
         isReviewing = true
         reviewTask = Task { await performReview() }
@@ -82,45 +90,30 @@ final class PriceAlertService: ObservableObject {
                 Task { self.review() }
             }
         }
-        guard let serviceURL = FuelPilotStore.shared.alertServiceURL else {
-            status = "No se pudieron revisar los precios. Intenta de nuevo."
-            return
-        }
         await refreshPermissionStatus()
-        // One station+fuel request can satisfy all matching rules; IDs are rechecked on response.
+        var checked: [String: UUID] = [:]
         let requests = Dictionary(grouping: rules, by: { "\($0.station.latitude),\($0.station.longitude)|\($0.fuel)" })
         for group in requests.values {
             guard let sample = group.first, !Task.isCancelled else { return }
             do {
-                var components = URLComponents(url: serviceURL.appendingPathComponent("api/stations"), resolvingAgainstBaseURL: false)!
-                components.queryItems = [
-                    URLQueryItem(name: "lat", value: String(sample.station.latitude)),
-                    URLQueryItem(name: "lon", value: String(sample.station.longitude)),
-                    URLQueryItem(name: "fuel", value: sample.fuel),
-                    URLQueryItem(name: "radius", value: "1")
-                ]
-                var request = URLRequest(url: components.url!); request.timeoutInterval = 25
-                request.cachePolicy = .reloadIgnoringLocalCacheData
-                request.setValue("application/json", forHTTPHeaderField: "Accept")
-                let (data, response) = try await AppAttestationClient.shared.data(for: request)
-                guard !Task.isCancelled else { return }
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
-                let snapshot = try JSONDecoder().decode(FuelSnapshot.self, from: data)
-                guard let observedAt = snapshot.retrievalDate,
-                      FuelFreshness.isUsable(retrievedAt: observedAt, now: Date()), !snapshot.stale else { continue }
+                let snapshot = try await FuelPilotStore.shared.stationPriceSnapshot(near: sample.station, fuel: sample.fuel)
                 for candidate in group {
                     guard !Task.isCancelled else { return }
                     // Ignore deleted/replaced rules and any response for a different station/fuel.
-                    guard let station = snapshot.stations.first(where: { $0.id == candidate.station.id && $0.fuel == candidate.fuel }),
-                          let priceTenths = Int(exactly: (station.priceCents * 10).rounded()), priceTenths > 0 else { continue }
-                    guard let currentIndex = rules.firstIndex(where: { $0.id == candidate.id && $0.revision == candidate.revision }) else { continue }
+                    guard let observation = snapshot.observation(stationID: candidate.station.id, fuel: candidate.fuel),
+                          observation.isFresh, let observedAt = observation.consultedAt,
+                          let priceTenths = Int(exactly: (observation.station.priceCents * 10).rounded()),
+                          priceTenths > 0,
+                          let currentIndex = rules.firstIndex(where: { $0.id == candidate.id && $0.revision == candidate.revision }),
+                          observedAt >= (rules[currentIndex].lastPriceAt ?? .distantPast) else { continue }
+                    checked[candidate.id] = candidate.revision
+                    rules[currentIndex].lastPriceTenths = priceTenths
+                    rules[currentIndex].lastPriceAt = observedAt
                     let baseline = rules[currentIndex].state
                     let evaluation = PriceAlertEvaluator.evaluate(targetTenths: candidate.targetTenths, observedTenths: priceTenths, observedAt: observedAt, isFresh: true, state: baseline)
                     guard evaluation.nextState != baseline || evaluation.shouldNotify else { continue }
                     let revision = candidate.revision
                     guard let liveIndex = rules.firstIndex(where: { $0.id == candidate.id && $0.revision == revision }) else { continue }
-                    rules[liveIndex].lastPriceTenths = priceTenths
-                    rules[liveIndex].lastPriceAt = observedAt
                     if evaluation.shouldNotify {
                         var failedDeliveryState = baseline
                         failedDeliveryState.lastObservedAt = evaluation.nextState.lastObservedAt
@@ -139,6 +132,15 @@ final class PriceAlertService: ObservableObject {
                 // A failed or incomplete request leaves every alert cycle unchanged.
             }
         }
+        guard !Task.isCancelled else { return }
+        let unchecked = rules.filter { checked[$0.id] != $0.revision }.count
+        if rules.isEmpty {
+            reviewResult = "No hay reglas para revisar."
+        } else {
+            let result = unchecked == 0 ? "completa" : unchecked == rules.count ? "fallida" : "parcial"
+            let count = unchecked == 1 ? "1 regla" : "\(unchecked) reglas"
+            reviewResult = "Revisión \(result) · \(count) sin comprobar"
+        }
         updateStatus()
     }
 
@@ -149,13 +151,13 @@ final class PriceAlertService: ObservableObject {
     }
 
     private func updateStatus() {
-        status = notificationsDenied ? "Avisos desactivados. Consulta Guardadas o actívalos en Ajustes." : "Las revisiones en segundo plano dependen de iOS."
+        status = notificationsDenied ? "Las notificaciones están desactivadas. Puedes activarlas en Ajustes." : "Las revisiones en segundo plano dependen de iOS."
     }
 
     private func requestPermission() async {
         do { let allowed = try await center.requestAuthorization(options: [.alert, .sound]); notificationsDenied = !allowed }
         catch { notificationsDenied = true }
-        if notificationsDenied { status = "Avisos desactivados. Consulta Guardadas o actívalos en Ajustes." }
+        if notificationsDenied { status = "Las notificaciones están desactivadas. Puedes activarlas en Ajustes." }
     }
 
     private func scheduleNotification(rule: PriceAlertRule, priceTenths: Int) async -> Bool {
@@ -163,15 +165,21 @@ final class PriceAlertService: ObservableObject {
         guard rules.contains(where: { $0.id == rule.id && $0.revision == rule.revision }) else { return false }
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
             notificationsDenied = true
-            status = "Avisos desactivados. Consulta Guardadas o actívalos en Ajustes."
+            status = "Las notificaciones están desactivadas. Puedes activarlas en Ajustes."
             return false
         }
         let content = UNMutableNotificationContent()
         content.title = rule.station.name
-        content.body = "\(FuelType(rawValue: rule.fuel)?.title ?? rule.fuel) a \(FuelDisplay.litrePrice(Double(priceTenths) / 1000)) o menos."
+        content.body = "\(FuelType(rawValue: rule.fuel)?.title ?? rule.fuel) a \(FuelDisplay.centsPerLitre(Double(priceTenths) / 10)) · objetivo: \(FuelDisplay.centsPerLitre(Double(rule.targetTenths) / 10))."
         content.sound = .default
-        content.userInfo = ["tab": "saved"]
-        let request = UNNotificationRequest(identifier: rule.id, content: content, trigger: nil)
+        content.userInfo = ["ruleID": rule.id]
+        #if DEBUG
+        let trigger = ProcessInfo.processInfo.environment["FUELPILOT_FIXTURE_DELAY_NOTIFICATION"] == "1"
+            ? UNTimeIntervalNotificationTrigger(timeInterval: 8, repeats: false) : nil
+        #else
+        let trigger: UNNotificationTrigger? = nil
+        #endif
+        let request = UNNotificationRequest(identifier: rule.id, content: content, trigger: trigger)
         do {
             try await center.add(request)
             guard rules.contains(where: { $0.id == rule.id && $0.revision == rule.revision }) else {

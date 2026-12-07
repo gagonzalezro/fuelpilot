@@ -281,4 +281,5 @@ const server = createServer(async (request, response) => {
 });
 
 const fixturePort = Number(process.env.FUELPILOT_FIXTURE_PORT ?? 8765);
-server.listen(fixturePort, '127.0.0.1', () => console.log(`Fixture API listening at http://127.0.0.1:${fixturePort}`));
+const fixtureHost = process.env.FUELPILOT_FIXTURE_HOST ?? '127.0.0.1';
+server.listen(fixturePort, fixtureHost, () => console.log(`Fixture API listening at http://${fixtureHost}:${fixturePort}`));

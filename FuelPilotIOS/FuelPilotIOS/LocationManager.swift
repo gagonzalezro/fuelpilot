@@ -22,10 +22,6 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
         super.init()
         #if DEBUG
         if fixtureLocationDenied { authorizationStatus = .denied }
-        if fixtureOrigin, !fixtureLocationDenied {
-            location = CLLocation(latitude: -35.2809, longitude: 149.13)
-            authorizationStatus = .authorizedWhenInUse
-        }
         #endif
     }
 
@@ -73,6 +69,7 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
     func checkAuthorization() {
         #if DEBUG
         if fixtureLocationDenied { authorizationStatus = .denied; return }
+        if fixtureOrigin { authorizationStatus = .authorizedWhenInUse; return }
         #endif
         authorizationStatus = CLLocationManager().authorizationStatus
     }
