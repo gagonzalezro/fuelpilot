@@ -596,7 +596,7 @@ final class FuelPilotStore: ObservableObject {
         guard fresh, station.id != reference.id,
               let selectedTrip = trips[station.id], !selectedTrip.exceedsDetourLimit,
               let referenceTrip = trips[reference.id], !referenceTrip.exceedsDetourLimit else { return nil }
-        return Int(referenceTrip.cost.totalInCents - selectedTrip.cost.totalInCents)
+        return Int(exactly: referenceTrip.cost.totalInCents - selectedTrip.cost.totalInCents)
     }
     var debugAuditState: String {
         #if DEBUG

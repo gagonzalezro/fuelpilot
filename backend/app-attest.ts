@@ -45,12 +45,19 @@ const challengeLimit = 16;
 const requestLimit = 90;
 const rateWindowMs = 60_000;
 
-class RateLimit {
+export class RateLimit {
   private readonly values = new Map<string, number[]>();
   private readonly now: () => number;
-  constructor(now: () => number) { this.now = now; }
+  private readonly maxKeys: number;
+  constructor(now: () => number, maxKeys = 10_000) { this.now = now; this.maxKeys = maxKeys; }
   allow(key: string, max: number) {
     const current = this.now();
+    if (!this.values.has(key) && this.values.size >= this.maxKeys) {
+      for (const [existing, timestamps] of this.values) {
+        if (timestamps[timestamps.length - 1] <= current - rateWindowMs) this.values.delete(existing);
+      }
+      if (this.values.size >= this.maxKeys) return false;
+    }
     const entries = (this.values.get(key) ?? []).filter((at) => at > current - rateWindowMs);
     if (entries.length >= max) { this.values.set(key, entries); return false; }
     entries.push(current); this.values.set(key, entries); return true;
@@ -122,7 +129,7 @@ class AppAttestAuthorization implements APIAuthorization {
     const keyId = request.headers.get('x-fuelpilot-key-id');
     const encodedAssertion = request.headers.get('x-fuelpilot-assertion');
     const challenge = request.headers.get('x-fuelpilot-challenge');
-    if (!keyId || !encodedAssertion || !challenge || !this.limiter.allow(`request:${keyId}`, requestLimit)) {
+    if (!keyId || !encodedAssertion || !challenge) {
       return { status: 401, error: 'No se pudo validar esta instalación de FuelPilot.' };
     }
     if (!/^[A-Za-z0-9+/_=-]{16,512}$/.test(keyId) || !/^[A-Za-z0-9_-]{32,256}$/.test(challenge)) {
@@ -130,7 +137,7 @@ class AppAttestAuthorization implements APIAuthorization {
     }
     const record = this.database.prepare('SELECT public_key, sign_count FROM app_attest_devices WHERE key_id = ?').get(keyId) as { public_key: string; sign_count: number } | undefined;
     const storedChallenge = this.challengeRecord(challenge, 'request');
-    if (!record || !storedChallenge) return { status: 401, error: 'No se pudo validar esta instalación de FuelPilot.' };
+    if (!record || !storedChallenge || !this.limiter.allow(`request:${keyId}`, requestLimit)) return { status: 401, error: 'No se pudo validar esta instalación de FuelPilot.' };
     try {
       const result = this.verifier.verifyAssertion({
         assertion: base64(encodedAssertion),

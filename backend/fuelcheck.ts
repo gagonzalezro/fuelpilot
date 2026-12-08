@@ -11,9 +11,12 @@ export class ServiceError extends Error {
   status: number;
   constructor(message: string, status = 503) { super(message); this.status = status; }
 }
-const stationSchema = z.object({code: z.union([z.string(), z.number()]), name: z.string().min(1), brand: z.string().default(''), address: z.string().min(1), location: z.object({latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180)})});
-const priceSchema = z.object({stationcode: z.union([z.string(), z.number()]), fueltype: z.string(), price: z.number().positive().max(1000), priceunit: z.string().optional(), lastupdated: z.string().min(1)});
+const stationCodeSchema = z.union([z.string().refine(value => value.trim().length > 0), z.number().finite()]);
+const stationSchema = z.object({code: stationCodeSchema, name: z.string().min(1), brand: z.string().default(''), address: z.string().min(1), location: z.object({latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180)})});
+const priceSchema = z.object({stationcode: stationCodeSchema, fueltype: z.string(), price: z.number().positive().max(1000), priceunit: z.string().optional(), lastupdated: z.string().min(1)});
 const responseSchema = z.object({stations: z.array(z.unknown()), prices: z.array(z.unknown())});
+// Provider timestamps lack a verified timezone. Allow all UTC offsets plus five minutes of clock skew.
+const futureToleranceMs = (14 * 60 + 5) * 60_000;
 type PricedStation = {id: string; name: string; brand: string; address: string; latitude: number; longitude: number; priceCents: number; fuel: string; reportedAt: string; membersOnly: boolean};
 export type Station = PricedStation & {distanceKm: number};
 type PriceSnapshot = {stations: PricedStation[]; fetchedAt: string; source: string; accessMode: string; stale: boolean; warning: string | null; total: number};
@@ -23,11 +26,20 @@ export function distanceKm(a: number, b: number, c: number, d: number) {
   const rad = Math.PI / 180; const h = Math.sin((c-a)*rad/2)**2 + Math.cos(a*rad)*Math.cos(c*rad)*Math.sin((d-b)*rad/2)**2;
   return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1-h)));
 }
-function reportedOrder(value: string) {
-  const match=value.match(/^(\d{2})\/(\d{2})\/(\d{4})(.*)$/);
-  return match ? match[3]+'-'+match[2]+'-'+match[1]+match[4] : value;
+function reportedOrder(value: string): number | null {
+  const iso = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(value);
+  const local = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2})$/.exec(value);
+  if (!iso && !local) return null;
+  const parts = iso ? [iso[1], iso[2], iso[3], iso[4], iso[5], iso[6]] : [local![3], local![2], local![1], local![4], local![5], local![6]];
+  const [year, month, day, hour, minute, second] = parts.map(Number);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return null;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, 0);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return date.getTime();
 }
-function normalizePrices(raw: unknown, fuel: Search['fuel']): {stations: PricedStation[]; rejected: number} {
+function normalizePrices(raw: unknown, fuel: Search['fuel'], observedAt: number): {stations: PricedStation[]; rejected: number} {
   const payload = responseSchema.parse(raw);
   const prices = new Map<string, z.infer<typeof priceSchema>>();
   let rejected = 0;
@@ -35,9 +47,11 @@ function normalizePrices(raw: unknown, fuel: Search['fuel']): {stations: PricedS
     const parsed = priceSchema.safeParse(row);
     if (!parsed.success) { rejected++; continue; }
     const p = parsed.data;
+    const timestamp = reportedOrder(p.lastupdated);
+    if (timestamp === null || timestamp > observedAt + futureToleranceMs) { rejected++; continue; }
     if (p.fueltype !== fuel || (p.priceunit && p.priceunit !== 'litre')) continue;
     const old = prices.get(String(p.stationcode));
-    if (!old || reportedOrder(p.lastupdated) > reportedOrder(old.lastupdated)) prices.set(String(p.stationcode), p);
+    if (!old || timestamp > reportedOrder(old.lastupdated)!) prices.set(String(p.stationcode), p);
   }
   const seen = new Set<string>(); const stations: PricedStation[] = [];
   for (const row of payload.stations) {
@@ -57,8 +71,8 @@ function withinRadius(stations: PricedStation[], query: Search): Station[] {
     .sort((a, b) => a.priceCents - b.priceCents || a.distanceKm - b.distanceKm);
 }
 
-export function normalize(raw: unknown, query: Search): {stations: Station[]; rejected: number} {
-  const {stations, rejected} = normalizePrices(raw, query.fuel);
+export function normalize(raw: unknown, query: Search, observedAt = Date.now()): {stations: Station[]; rejected: number} {
+  const {stations, rejected} = normalizePrices(raw, query.fuel, observedAt);
   return {stations: withinRadius(stations, query), rejected};
 }
 
@@ -105,7 +119,11 @@ export function createFuelService(env: Env, fetcher: typeof fetch = fetch, now =
       const response = await upstream('https://api.onegov.nsw.gov.au/FuelPriceCheck/v1/fuel/prices', {headers:{Authorization:`Bearer ${token.value}`,apikey:c.key,transactionid:crypto.randomUUID(),requesttimestamp:stamp,'Content-Type':'application/json'}});
       const raw = responseSchema.parse(await response.json());
       if (!raw.stations.length || !raw.prices.length) throw new ServiceError('FuelCheck respondió sin datos.');
-      snapshot={raw,time:now()}; retryAfter=0;
+      const time = now();
+      if (!fuelSchema.options.some(fuel => normalizePrices(raw, fuel, time).stations.length > 0)) {
+        throw new ServiceError('FuelCheck respondió sin precios válidos.');
+      }
+      snapshot={raw,time}; retryAfter=0;
     } catch (error) { token=undefined; throw error; }
   }
   async function prices(fuel: Search['fuel']): Promise<PriceSnapshot> {
@@ -127,7 +145,7 @@ export function createFuelService(env: Env, fetcher: typeof fetch = fetch, now =
       }
       if (!snapshot) throw new ServiceError('Sin precios disponibles.');
       const stale=now()-snapshot.time >= 15*60000;
-      const normalized=normalizePrices(snapshot.raw,fuel);
+      const normalized=normalizePrices(snapshot.raw,fuel,snapshot.time);
       if (normalized.rejected) warning=[warning,'Se omitieron registros inválidos del proveedor.'].filter(Boolean).join(' ');
       return {stations:normalized.stations,total:normalized.stations.length,fetchedAt:new Date(snapshot.time).toISOString(),source:'FuelCheck NSW / ACT',accessMode:trial?'public-trial':'subscribed',stale,warning};
   }

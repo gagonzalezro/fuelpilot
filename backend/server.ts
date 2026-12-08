@@ -4,6 +4,7 @@ import { resolve, sep } from 'node:path';
 import { createAPI } from './handler.ts';
 import { createAppAttestAuthorization } from './app-attest.ts';
 import { localDevelopmentAuthorization } from './auth.ts';
+import { BodyReadError, readBody } from './http-body.ts';
 const authorization=process.env.FUELPILOT_DEVELOPMENT_ALLOW_UNATTESTED_LAN==='true'
   ? localDevelopmentAuthorization()
   : createAppAttestAuthorization(process.env);
@@ -15,9 +16,8 @@ async function apiRequest(req: import('node:http').IncomingMessage) {
   const headers=new Headers();
   for (const [key,value] of Object.entries(req.headers)) if (value) headers.set(key,Array.isArray(value)?value.join(', '):value);
   headers.set('x-fuelpilot-client-ip',req.socket.remoteAddress??'unknown');
-  const chunks:Buffer[]=[]; for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk));
-  const body=chunks.length?Buffer.concat(chunks):undefined;
-  return new Request(new URL(req.url??'/',`http://${req.headers.host??'localhost'}`),{method:req.method??'GET',headers,body});
+  const body=await readBody(req);
+  return new Request(new URL(req.url??'/',`http://${req.headers.host??'localhost'}`),{method:req.method??'GET',headers,body:body ? new Uint8Array(body) : undefined});
 }
 
 createServer(async (req,res)=>{
@@ -27,5 +27,8 @@ createServer(async (req,res)=>{
     const path=resolve(root,'.'+decodeURIComponent(url.pathname === '/' ? '/index.html':url.pathname));
     if(!path.startsWith(root+sep)){res.writeHead(403);res.end();return;}
     const body=await readFile(path);res.writeHead(200,{'Content-Type':types[path.split('.').pop()!]??'application/octet-stream','Cache-Control':'no-cache'});res.end(body);
-  } catch {res.writeHead(404);res.end('Not found');}
+  } catch (error) {
+    if (error instanceof BodyReadError) { res.writeHead(error.status, {'Connection':'close'}); res.end(error.message); return; }
+    res.writeHead(404);res.end('Not found');
+  }
 }).listen(Number(process.env.PORT??4173),()=>console.log(`FuelPilot listening on port ${process.env.PORT??4173}`));

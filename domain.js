@@ -1,8 +1,13 @@
 // Pure deterministic calculations shared by the browser and regression tests.
 export const fuelLabels = {U91:'U91',P95:'U95',P98:'U98',DL:'Diesel',PDL:'Diesel premium',E10:'E10'};
 export function validSettings(input={}) {
-  const bounded=(v,min,max,fallback)=>Number.isFinite(Number(v)) && Number(v)>=min && Number(v)<=max?Number(v):fallback;
-  return {fuel:Object.hasOwn(fuelLabels,input.fuel)?input.fuel:'U91',litres:bounded(input.litres,1,200,40),consumption:bounded(input.consumption,1,40,8),radius:bounded(input.radius,1,50,10),maxDetour:bounded(input.maxDetour,1,60,10),costco:input.costco===true};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) input={};
+  const bounded=(v,min,max,fallback)=>{
+    if (typeof v !== 'number' && typeof v !== 'string') return fallback;
+    const number=Number(v);
+    return Number.isFinite(number) && number>=min && number<=max?number:fallback;
+  };
+  return {fuel:typeof input.fuel==='string' && Object.hasOwn(fuelLabels,input.fuel)?input.fuel:'U91',litres:bounded(input.litres,1,200,40),consumption:bounded(input.consumption,1,40,8),radius:bounded(input.radius,1,50,10),maxDetour:bounded(input.maxDetour,1,60,10),costco:input.costco===true};
 }
 export function isFresh(snapshot,now=Date.now()) {
   const age=now-Date.parse(snapshot?.fetchedAt);
